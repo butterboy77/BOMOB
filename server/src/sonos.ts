@@ -1183,6 +1183,45 @@ export class SonosSystem extends EventEmitter {
     return [...groups.values()];
   }
 
+  /**
+   * Diagnostic: the music services this household's speakers know about, how each signs in,
+   * and (for Sonos Radio) whether its top-level menu can be opened from outside the Sonos app.
+   */
+  async musicServicesReport() {
+    const dev = new SonosDevice(this.anyHost(), 1400);
+    const raw = await dev.MusicServicesService.ListAvailableServices();
+    const types = String(raw.AvailableServiceTypeList ?? '')
+      .split(',')
+      .map((x) => Number(x.trim()))
+      .filter(Boolean);
+    const list = await dev.MusicServicesService.ListAndParseAvailableServices();
+    const added = (id: number) => types.includes(id * 256 + 7);
+    const services = list
+      .map((s) => ({ id: s.Id, name: s.Name, auth: s.Policy?.Auth, addedInSonosApp: added(s.Id) }))
+      .sort((a, b) => Number(b.addedInSonosApp) - Number(a.addedInSonosApp) || a.name.localeCompare(b.name));
+
+    const sr = list.find((s) => /sonos radio/i.test(s.Name)) ?? list.find((s) => s.Id === 303);
+    let sonosRadio: Record<string, unknown> = { found: false };
+    if (sr) {
+      sonosRadio = { found: true, id: sr.Id, name: sr.Name, auth: sr.Policy?.Auth, addedInSonosApp: added(sr.Id), capabilities: sr.Capabilities };
+      try {
+        const client = await dev.MusicServicesClient(sr.Id);
+        const menu = await Promise.race([
+          client.GetMetadata({ id: 'root', index: 0, count: 25, recursive: false }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out after 10s')), 10_000)),
+        ]);
+        const entries = [...(menu.mediaCollection ?? []), ...(menu.mediaMetadata ?? [])] as { title: string; itemType: string; id: string }[];
+        sonosRadio.menuTest =
+          entries.length > 0
+            ? { ok: true, total: menu.total, items: entries.map((i) => `${i.title}  [${i.itemType}]  ${i.id}`) }
+            : { ok: false, error: 'The service answered, but with an empty or unexpected menu', raw: JSON.stringify(menu ?? null).slice(0, 500) };
+      } catch (err) {
+        sonosRadio.menuTest = { ok: false, error: (err as Error).message };
+      }
+    }
+    return { sonosRadio, services };
+  }
+
   async spotifyStatus() {
     return {
       configured: spotifyConfigured(),
