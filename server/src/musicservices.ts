@@ -201,17 +201,27 @@ export class MusicServices {
       throw new UserError(`${svc.name} doesn't need linking (sign-in type: ${svc.auth})`);
     }
     const ctx = await this.context();
+    // Services don't always implement the method matching their advertised sign-in type,
+    // so try the advertised one first and the other as a fall-back.
+    const viaAppLink = async () => {
+      const res = await this.call(id, 'getAppLink', { householdId: ctx.householdId });
+      const dl = (res.authorizeAccount as Record<string, unknown> | undefined)?.deviceLink as Record<string, unknown> | undefined;
+      if (!dl) throw new Error(`getAppLink returned no device link: ${JSON.stringify(res).slice(0, 300)}`);
+      return dl;
+    };
+    const viaDeviceLink = () => this.call(id, 'getDeviceLinkCode', { householdId: ctx.householdId });
+    const attempts = svc.auth === 'AppLink' ? [['getAppLink', viaAppLink], ['getDeviceLinkCode', viaDeviceLink]] as const : [['getDeviceLinkCode', viaDeviceLink], ['getAppLink', viaAppLink]] as const;
     let link: Record<string, unknown> | undefined;
-    try {
-      if (svc.auth === 'AppLink') {
-        const res = await this.call(id, 'getAppLink', { householdId: ctx.householdId });
-        link = (res.authorizeAccount as Record<string, unknown> | undefined)?.deviceLink as Record<string, unknown> | undefined;
-      } else {
-        link = await this.call(id, 'getDeviceLinkCode', { householdId: ctx.householdId });
+    const failures: string[] = [];
+    for (const [name, attempt] of attempts) {
+      try {
+        link = await attempt();
+        break;
+      } catch (err) {
+        failures.push(`${name}: ${describeError(err)}`);
       }
-    } catch (err) {
-      throw new UserError(`${svc.name} refused to start linking: ${describeError(err)}`);
     }
+    if (!link) throw new UserError(`${svc.name} refused to start linking. ${failures.join(' | ')}`);
     const regUrl = String(link?.regUrl ?? '');
     const linkCode = String(link?.linkCode ?? '');
     if (!regUrl || !linkCode) throw new UserError(`${svc.name} didn't return a link: ${JSON.stringify(link ?? null).slice(0, 300)}`);
