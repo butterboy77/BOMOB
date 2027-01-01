@@ -168,7 +168,7 @@ app.get('/api/art', async (req, res) => {
 app.get('/api/spotify/status', wrap(async () => sonos.spotifyStatus()));
 
 /** Diagnostic: music services offered by the speakers, and whether Sonos Radio can be browsed. */
-app.get('/api/services', wrap(async () => sonos.musicServicesReport()));
+app.get('/api/services', wrap(async (req) => sonos.musicServicesReport(Number(req.query.probe) || undefined)));
 
 const backToApp = (res: Response, params: Record<string, string>) => res.redirect(`/?${new URLSearchParams(params)}`);
 
