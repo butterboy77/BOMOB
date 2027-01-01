@@ -24,6 +24,7 @@ const SCOPES = [
   'user-library-read',
   'user-follow-read',
   'user-read-recently-played',
+  'user-read-private', // the account's country, so results match what can actually play
 ].join(' ');
 
 /** How the speakers know the household's Spotify account. */
@@ -38,7 +39,16 @@ interface TokenState {
   refreshToken: string;
   accessToken?: string;
   expiresAt?: number;
-  user?: { id: string; name: string };
+  user?: { id: string; name: string; country?: string };
+  /** Permissions Spotify actually granted (space separated). */
+  scopes?: string;
+}
+
+/** Permissions BOMOB asks for that the saved sign-in doesn't have (e.g. after an update added one). */
+export function spotifyMissingScopes(): string[] {
+  if (!tokens?.scopes) return [];
+  const granted = new Set(tokens.scopes.split(/\s+/));
+  return SCOPES.split(' ').filter((x) => !granted.has(x));
 }
 
 // ------------------------------------------------------------------ token storage
@@ -93,7 +103,7 @@ export function spotifyLoginUrl(redirectUri: string): string {
   return `${ACCOUNTS_URL}/authorize?${q}`;
 }
 
-async function tokenRequest(body: Record<string, string>): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
+async function tokenRequest(body: Record<string, string>): Promise<{ access_token: string; refresh_token?: string; expires_in: number; scope?: string }> {
   const res = await fetch(`${ACCOUNTS_URL}/api/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -102,7 +112,7 @@ async function tokenRequest(body: Record<string, string>): Promise<{ access_toke
   });
   const json = (await res.json().catch(() => ({}))) as Record<string, string>;
   if (!res.ok) throw new Error(`Spotify sign-in failed: ${json.error_description || json.error || res.status}`);
-  return json as unknown as { access_token: string; refresh_token?: string; expires_in: number };
+  return json as unknown as { access_token: string; refresh_token?: string; expires_in: number; scope?: string };
 }
 
 export async function spotifyHandleCallback(code: string, state: string): Promise<void> {
@@ -111,9 +121,9 @@ export async function spotifyHandleCallback(code: string, state: string): Promis
   if (!p) throw new UserError('That Spotify sign-in link has expired. Please try again.');
   const t = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: p.redirectUri, code_verifier: p.verifier });
   if (!t.refresh_token) throw new Error('Spotify did not return a refresh token');
-  tokens = { refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000 };
-  const me = await api<{ id: string; display_name?: string }>('/me');
-  tokens.user = { id: me.id, name: me.display_name || me.id };
+  tokens = { refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000, scopes: t.scope };
+  const me = await api<{ id: string; display_name?: string; country?: string }>('/me');
+  tokens.user = { id: me.id, name: me.display_name || me.id, country: me.country };
   saveTokens();
   console.log(`[spotify] linked account ${tokens.user.name}`);
 }
@@ -131,6 +141,7 @@ async function accessToken(): Promise<string> {
     tokens.accessToken = t.access_token;
     tokens.expiresAt = Date.now() + t.expires_in * 1000;
     if (t.refresh_token) tokens.refreshToken = t.refresh_token;
+    if (t.scope) tokens.scopes = t.scope;
     saveTokens();
     return t.access_token;
   } catch (err) {
@@ -166,7 +177,19 @@ async function api<T>(path: string, params: Record<string, string | number> = {}
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw new SpotifyHttpError(res.status, body.error?.message || `Spotify request failed (${res.status})`);
+    const message = body.error?.message || `Spotify request failed (${res.status})`;
+    if (res.status === 403 && /scope/i.test(message)) {
+      // "Insufficient client scope": market=from_token can need a permission older sign-ins lack.
+      // Retry with the account's country (or no market at all) before giving up.
+      if (params.market === 'from_token') {
+        const { market: _drop, ...rest } = params;
+        const country = tokens?.user?.country;
+        console.warn(`[spotify] ${path}: ${message}; retrying ${country ? `with market=${country}` : 'without market'}`);
+        return api<T>(path, country ? { ...rest, market: country } : rest, retry);
+      }
+      throw new UserError(`Spotify says BOMOB is missing a permission for this (${message}). Open MUSIC → Spotify and tap “Reconnect Spotify”.`);
+    }
+    throw new SpotifyHttpError(res.status, message);
   }
   return (await res.json()) as T;
 }
@@ -377,8 +400,17 @@ export async function spotifyBrowse(
       folder('sp:artists', 'Followed Artists'),
       folder('sp:recent', 'Recently Played'),
     ];
+    const missing = spotifyMissingScopes();
     return {
       ...result('Spotify', items, items.length),
+      ...(missing.length
+        ? {
+            notice: {
+              text: 'BOMOB needs one more Spotify permission since your last sign-in. Reconnect to enable everything.',
+              action: { label: 'Reconnect Spotify', href: '/api/spotify/login' },
+            },
+          }
+        : {}),
       footer: {
         text: `Connected as ${tokens.user?.name ?? 'your Spotify account'}`,
         action: { label: 'Disconnect', href: '/api/spotify/logout', confirm: 'Disconnect Spotify from BOMOB?' },

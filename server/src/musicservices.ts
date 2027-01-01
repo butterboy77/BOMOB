@@ -254,6 +254,14 @@ export class MusicServices {
     return { service: svc.name, nickname };
   }
 
+  /** The actual stream address of an item (used as a fall-back when Sonos won't play the service URI). */
+  async mediaUri(id: number, itemId: string): Promise<string> {
+    const res = (await this.call(id, 'getMediaURI', { id: itemId })) as unknown;
+    const uri = typeof res === 'string' ? res : String((res as Record<string, unknown>)?.['#text'] ?? '');
+    if (!/^https?:\/\//i.test(uri)) throw new UserError(`The service didn't give a playable address (${JSON.stringify(res).slice(0, 200)})`);
+    return uri;
+  }
+
   unlink(id: number): void {
     delete saved[id];
     persist();
@@ -263,7 +271,11 @@ export class MusicServices {
   async menu(id: number, item = 'root', index = 0, count = 50) {
     try {
       const res = await this.call(id, 'getMetadata', { id: item, index, count });
-      const entries = [...((res.mediaCollection as Record<string, unknown>[]) ?? []), ...((res.mediaMetadata as Record<string, unknown>[]) ?? [])];
+      // Tag each entry: collections can be opened; metadata entries are playable leaves (streams, tracks…).
+      const entries: Record<string, unknown>[] = [
+        ...((res.mediaCollection as Record<string, unknown>[]) ?? []).map((e) => ({ ...e, _collection: true })),
+        ...((res.mediaMetadata as Record<string, unknown>[]) ?? []).map((e) => ({ ...e, _collection: false })),
+      ];
       return { total: Number(res.total ?? entries.length), index: Number(res.index ?? index), entries };
     } catch (err) {
       throw new UserError(describeError(err));

@@ -107,7 +107,11 @@ app.post(
     const action = str(req.body?.action, 'action') as PlayAction;
     if (!item || typeof item.uri !== 'string' || typeof item.meta !== 'string') throw new HttpError(400, 'Invalid item');
     if (!['now', 'next', 'replace', 'end'].includes(action)) throw new HttpError(400, 'Invalid action');
-    await sonos.playItem(String(req.params.id), { uri: item.uri, meta: item.meta, stream: !!item.stream, title: String(item.title ?? '') }, action);
+    const smapi =
+      item.smapi && Number.isFinite(Number(item.smapi.sid)) && typeof item.smapi.id === 'string'
+        ? { sid: Number(item.smapi.sid), id: item.smapi.id }
+        : undefined;
+    await sonos.playItem(String(req.params.id), { uri: item.uri, meta: item.meta, stream: !!item.stream, title: String(item.title ?? ''), smapi }, action);
   }),
 );
 

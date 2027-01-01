@@ -19,7 +19,7 @@ You open it on your phone, add it to your home screen, and it works like an app.
 - The link button opens a checklist for grouping and ungrouping rooms.
 
 **MUSIC**
-- Browse Sonos Favorites, **Spotify** (your playlists, saved albums, liked songs, followed artists, recently played), Sonos Playlists and your Music Library (artists, albums, songs, genres, composers, imported playlists, folders).
+- Browse Sonos Favorites, **Spotify** (your playlists, saved albums, liked songs, followed artists, recently played), **Radio** (Triple M, Hit Network, myTuner by default), Sonos Playlists and your Music Library (artists, albums, songs, genres, composers, imported playlists, folders).
 - Search across Spotify, favorites, playlists and the library.
 - Tapping an album, playlist or artist only opens it. Choosing anything to play **always** asks:
   *Play now*, *Play next*, *Replace queue*, or *Add to end of queue*.
@@ -116,7 +116,7 @@ Spotify account that is already added in the Sonos app. There's no separate Spot
 `https://<your BOMOB address>/api/services` lists the music services your speakers offer and how each one signs in.
 Add `?probe=<id>` to test whether a service's menu can be opened. Services that need a one-time link
 (for example Sonos Radio) can be linked at `/api/services/<id>/link`. BOMOB stores that link in its data folder,
-never on the speakers. Browsing these services from the MUSIC tab is still in development.
+never on the speakers. (Sonos Radio advertises linking but refuses it from apps other than Sonos's own, so it isn't available; its stations still play from Sonos Favorites.)
 
 ### Configuration
 
@@ -134,6 +134,7 @@ All settings are optional environment variables:
 | `SPOTIFY_CLIENT_ID` | – | Client ID of your Spotify developer app; enables Spotify browse and search. |
 | `SPOTIFY_REDIRECT_URI` | *(auto)* | Override the sign-in callback address, if auto-detection doesn't match what you registered. |
 | `SPOTIFY_SONOS_SID` / `SPOTIFY_SONOS_SN` | *(auto)* | Override the detected Spotify service id / account number used by your speakers. |
+| `RADIO_SERVICES` | `259,261,268` | Sonos music-service ids listed under MUSIC → Radio (see `/api/services` for ids; services needing no sign-in work best). |
 | `DATA_DIR` | `/data` | Where settings (room order, Spotify sign-in) are stored. |
 
 The volume step (2) and the pop-up timeout (6 s) are constants in [`client/src/lib/config.ts`](client/src/lib/config.ts).

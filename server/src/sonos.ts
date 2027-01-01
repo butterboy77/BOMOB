@@ -77,7 +77,15 @@ export interface PlayRef {
   meta: string;
   stream: boolean;
   title: string;
+  /** For Sonos music-service items: lets us fall back to the service's direct stream address. */
+  smapi?: { sid: number; id: string };
 }
+
+/** Radio services offered under MUSIC → Radio (Sonos music-service ids). */
+const RADIO_SERVICES = (process.env.RADIO_SERVICES ?? '259,261,268')
+  .split(',')
+  .map((x) => Number(x.trim()))
+  .filter(Boolean);
 
 export interface BrowseItem {
   id: string;
@@ -191,6 +199,8 @@ export class SonosSystem extends EventEmitter {
   private refreshTimers = new Map<string, NodeJS.Timeout>();
   private refreshing = new Set<string>();
   private nextCache = new Map<string, { key: string; next: TrackInfo | null }>();
+  /** The next track as announced by each speaker's own change notifications (correct even when shuffled). */
+  private nextFromEvent = new Map<string, TrackInfo | null>();
   private lastGroupVolumeSnapshot = new Map<string, number>();
   private subscribed = new Set<string>();
   private topologyWatcher?: string;
@@ -315,7 +325,18 @@ export class SonosSystem extends EventEmitter {
         const dev = new SonosDevice(p.host, 1400, p.uuid);
         const onError = (err: unknown) => console.warn(`[events] ${p.name}: ${(err as Error)?.message ?? err}`);
         const touch = () => this.scheduleRefresh(this.groupIdFor(p.uuid));
-        dev.AVTransportService.Events.on('serviceEvent', touch);
+        dev.AVTransportService.Events.on('serviceEvent', (e) => {
+          if (e && 'NextTrackMetaData' in e) {
+            const t = e.NextTrackMetaData as { Title?: string; Artist?: string; Album?: string; AlbumArtUri?: string } | string | undefined;
+            this.nextFromEvent.set(
+              p.uuid,
+              t && typeof t === 'object' && t.Title
+                ? { title: t.Title, artist: t.Artist, album: t.Album, art: this.artUrl(t.AlbumArtUri, p.host) }
+                : null,
+            );
+          }
+          touch();
+        });
         dev.AVTransportService.Events.on('subscriptionError', onError);
         dev.RenderingControlService.Events.on('serviceEvent', touch);
         dev.GroupRenderingControlService.Events.on('serviceEvent', touch);
@@ -496,8 +517,15 @@ export class SonosSystem extends EventEmitter {
             next = this.trackFromDidl(obj, h);
             this.nextCache.set(groupId, { key: `${queueVersion}:${key}`, next });
           }
-          const hasNext = source === 'queue' && !shuffle && repeat !== 'one' && (peekIndex > 0 || (repeat === 'all' && queueLength > 0));
-          if (!hasNext) next = null;
+          if (source !== 'queue' || repeat === 'one') {
+            next = null;
+          } else if (shuffle) {
+            // Shuffled: trust what the speaker announced as next; otherwise fall back to the queue
+            // (Sonos reorders the queue when shuffling, so the peek is usually right too).
+            if (this.nextFromEvent.has(topo.coordinator)) next = this.nextFromEvent.get(topo.coordinator) ?? null;
+          } else if (!(peekIndex > 0 || (repeat === 'all' && queueLength > 0))) {
+            next = null;
+          }
         } catch {
           // queue not available (e.g. a TV-only soundbar with an empty queue)
         }
@@ -866,7 +894,21 @@ export class SonosSystem extends EventEmitter {
     await this.after(groupId, async () => {
       if (item.stream) {
         if (action === 'next' || action === 'end') throw new UserError('Radio stations play directly and can’t be queued');
-        await playDirect();
+        try {
+          await playDirect();
+        } catch (err) {
+          if (!item.smapi || !(err instanceof SonosSoapError)) throw err;
+          // Sonos refused the service URI: ask the service for the station's direct stream instead.
+          console.warn(`[radio] ${item.title}: service URI refused (${err.message}); trying the direct stream`);
+          try {
+            const direct = await this.services.mediaUri(item.smapi.sid, item.smapi.id);
+            await soap(c.host, 'AVTransport', 'SetAVTransportURI', { InstanceID: 0, CurrentURI: direct, CurrentURIMetaData: item.meta });
+            await soap(c.host, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 });
+          } catch (err2) {
+            console.warn(`[radio] ${item.title}: direct stream failed too: ${(err2 as Error).message}`);
+            throw new UserError(`Sonos couldn’t play “${item.title}”. The station may be offline, or the service may need adding in the Sonos app first.`);
+          }
+        }
         return;
       }
       const onQueue = g?.source === 'queue' && (g?.trackNumber ?? 0) > 0;
@@ -975,6 +1017,51 @@ export class SonosSystem extends EventEmitter {
     };
   }
 
+  /** Map a Sonos music-service menu entry to a browse item (with a play reference for stations). */
+  private smapiItem(sid: number, e: Record<string, unknown>): BrowseItem {
+    const str = (v: unknown) => (v == null || typeof v === 'object' ? undefined : String(v));
+    const sub = (o: unknown, k: string) => (o && typeof o === 'object' ? str((o as Record<string, unknown>)[k]) : undefined);
+    const itemId = String(e.id ?? '');
+    const type = String(e.itemType ?? '');
+    const title = str(e.title) ?? itemId;
+    const art = str(e.albumArtURI) ?? sub(e.streamMetadata, 'logo') ?? sub(e.trackMetadata, 'albumArtURI');
+    const subtitle = str(e.summary) ?? sub(e.streamMetadata, 'currentShow') ?? sub(e.trackMetadata, 'artist');
+    const isCollection = e._collection === true;
+    const browsable = isCollection && str(e.canEnumerate) !== 'false';
+    const acctType = sid * 256 + 7;
+    const enc = encodeURIComponent(itemId);
+
+    let play: PlayRef | undefined;
+    if (type === 'stream' && (!isCollection || str(e.canPlay) === 'true')) {
+      play = {
+        uri: `x-sonosapi-stream:${enc}?sid=${sid}&flags=8224&sn=0`,
+        meta: buildMetadata({ id: `F00092020${enc}`, parentId: 'L', title, upnpClass: 'object.item.audioItem.audioBroadcast', desc: `SA_RINCON${acctType}_` }, 'item'),
+        stream: true,
+        title,
+        smapi: { sid, id: itemId },
+      };
+    } else if (type === 'program' && (!isCollection || str(e.canPlay) === 'true')) {
+      play = {
+        uri: `x-sonosapi-radio:${enc}?sid=${sid}&flags=8300&sn=0`,
+        meta: buildMetadata({ id: `100c206c${enc}`, parentId: 'L', title, upnpClass: 'object.item.audioItem.audioBroadcast', desc: `SA_RINCON${acctType}_` }, 'item'),
+        stream: true,
+        title,
+        smapi: { sid, id: itemId },
+      };
+    }
+
+    const kind: BrowseItem['kind'] = play ? 'station' : browsable ? 'folder' : 'track';
+    return {
+      id: browsable ? `smapi:${sid}:${itemId}` : `smapi-item:${sid}:${itemId}`,
+      title,
+      subtitle: subtitle ?? (!play && !browsable ? 'Not supported yet' : undefined),
+      art: this.artUrl(art, this.anyHost()),
+      kind,
+      browsable,
+      play,
+    };
+  }
+
   private coordinatorOfAny(): string {
     return this.topology[0]?.coordinator ?? [...this.players.keys()][0];
   }
@@ -990,10 +1077,25 @@ export class SonosSystem extends EventEmitter {
           'Spotify',
           spotifyLinked() ? 'Your playlists, albums, artists & liked songs' : spotifyConfigured() ? 'Tap to connect your account' : 'Not set up yet',
         ),
+        folder('radio', 'Radio', 'Live stations'),
         folder('SQ:', 'Sonos Playlists'),
         folder('lib', 'Music Library', 'Music from your shared folders'),
       ];
       return { id: 'root', title: 'Music', items, total: items.length, start: 0 };
+    }
+    if (id === 'radio') {
+      const list = await this.services.list();
+      const items = RADIO_SERVICES.map((sid) => list.find((s) => s.id === sid))
+        .filter((s): s is NonNullable<typeof s> => !!s)
+        .map((s) => folder(`smapi:${s.id}:root`, s.name));
+      return { id, title: 'Radio', items, total: items.length, start: 0 };
+    }
+    const sm = /^smapi:(\d+):(.+)$/.exec(id);
+    if (sm) {
+      const sid = Number(sm[1]);
+      const menu = await this.services.menu(sid, sm[2], start, Math.min(count, 100));
+      const items = menu.entries.map((e) => this.smapiItem(sid, e));
+      return { id, title: 'Radio', items, total: Math.max(menu.total, start + items.length), start };
     }
     if (id.startsWith('sp:')) {
       const acct = spotifyLinked() ? await this.spotifyAccount().catch(() => undefined) : undefined;
