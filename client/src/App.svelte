@@ -12,9 +12,26 @@
   import QueueTab from './tabs/QueueTab.svelte';
   import PlayingTab from './tabs/PlayingTab.svelte';
   import { isPlaying } from './lib/actions';
-  import { app, connect, selectedGroup } from './lib/store.svelte';
+  import { app, connect, selectedGroup, toast } from './lib/store.svelte';
 
-  onMount(connect);
+  onMount(() => {
+    connect();
+    // Returning from the Spotify sign-in page.
+    const q = new URLSearchParams(location.search);
+    const sp = q.get('spotify');
+    if (sp) {
+      history.replaceState(null, '', location.pathname);
+      app.tab = 'music';
+      if (sp === 'linked') {
+        toast('Spotify connected');
+        app.openMusic = { id: 'sp:root', title: 'Spotify' };
+      } else if (sp === 'unlinked') {
+        toast('Spotify disconnected');
+      } else {
+        toast(q.get('message') || 'Spotify sign-in failed', 'error');
+      }
+    }
+  });
   const playing = $derived(isPlaying(selectedGroup()));
 </script>
 

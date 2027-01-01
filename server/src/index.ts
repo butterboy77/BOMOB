@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SonosSystem, PlayAction, PlayRef, Repeat, UserError } from './sonos.js';
 import { loadSettings } from './store.js';
+import { spotifyHandleCallback, spotifyLoginUrl, spotifyUnlink } from './spotify.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,8 @@ loadSettings();
 const sonos = new SonosSystem();
 const app = express();
 app.disable('x-powered-by');
+// Behind a reverse proxy (e.g. Nginx Proxy Manager) so we can see the public https:// address.
+app.set('trust proxy', true);
 app.use(express.json({ limit: '1mb' }));
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -158,6 +161,47 @@ app.get('/api/art', async (req, res) => {
   } catch {
     if (!res.headersSent) res.status(504).end();
   }
+});
+
+// ------------------------------------------------------------------ Spotify sign-in
+
+app.get('/api/spotify/status', wrap(async () => sonos.spotifyStatus()));
+
+const backToApp = (res: Response, params: Record<string, string>) => res.redirect(`/?${new URLSearchParams(params)}`);
+
+app.get('/api/spotify/login', (req, res) => {
+  const redirectUri = process.env.SPOTIFY_REDIRECT_URI || `${req.protocol}://${req.get('host')}/api/spotify/callback`;
+  const u = new URL(redirectUri);
+  const loopback = u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+  if (u.protocol !== 'https:' && !loopback) {
+    backToApp(res, { spotify: 'error', message: 'Spotify only allows sign-in from an https:// address. Open BOMOB through your reverse proxy and try again.' });
+    return;
+  }
+  try {
+    res.redirect(spotifyLoginUrl(redirectUri));
+  } catch (err) {
+    backToApp(res, { spotify: 'error', message: (err as Error).message });
+  }
+});
+
+app.get('/api/spotify/callback', async (req, res) => {
+  const { code, state, error } = req.query as Record<string, string | undefined>;
+  if (error || !code || !state) {
+    backToApp(res, { spotify: 'error', message: error === 'access_denied' ? 'Spotify sign-in was cancelled.' : `Spotify sign-in failed (${error ?? 'no code'}).` });
+    return;
+  }
+  try {
+    await spotifyHandleCallback(code, state);
+    backToApp(res, { spotify: 'linked' });
+  } catch (err) {
+    console.warn('[spotify]', (err as Error).message);
+    backToApp(res, { spotify: 'error', message: (err as Error).message });
+  }
+});
+
+app.get('/api/spotify/logout', (_req, res) => {
+  spotifyUnlink();
+  backToApp(res, { spotify: 'unlinked' });
 });
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));

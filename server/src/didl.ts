@@ -120,8 +120,11 @@ function esc(s: string): string {
 }
 
 /** Build minimal metadata for an item from the local library / Sonos playlists. */
-export function buildMetadata(obj: Pick<DidlObject, 'id' | 'parentId' | 'title' | 'upnpClass' | 'desc'>): string {
-  const tag = obj.upnpClass.startsWith('object.container') ? 'container' : 'item';
+export function buildMetadata(
+  obj: Pick<DidlObject, 'id' | 'parentId' | 'title' | 'upnpClass' | 'desc'>,
+  /** Streaming-service metadata always uses <item>, even for albums/playlists. */
+  tag: 'item' | 'container' = obj.upnpClass.startsWith('object.container') ? 'container' : 'item',
+): string {
   return (
     DIDL_OPEN +
     `<${tag} id="${esc(obj.id)}" parentID="${esc(obj.parentId)}" restricted="true">` +

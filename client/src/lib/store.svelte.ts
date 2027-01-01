@@ -26,6 +26,8 @@ export const app = $state({
   linkFor: null as string | null,
   /** Item awaiting a Play now / Play next / Replace / Add choice. */
   prompt: null as PlayPrompt | null,
+  /** A MUSIC folder to open as soon as the tab is ready (e.g. Spotify after signing in). */
+  openMusic: null as { id: string; title: string } | null,
 });
 
 /** A ticking clock for progress bars. */

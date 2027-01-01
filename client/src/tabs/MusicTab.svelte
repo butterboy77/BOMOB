@@ -50,6 +50,21 @@
     if (active && app.ready && !current.result && !current.loading && !current.error) void load(current);
   });
 
+  // Open a requested folder (e.g. Spotify straight after signing in).
+  $effect(() => {
+    const req = app.openMusic;
+    if (!req || !app.ready) return;
+    app.openMusic = null;
+    while (stack.length > 1) stack.pop();
+    stack.push({ id: req.id, title: req.title, loading: false, scroll: 0 });
+    void load(stack[stack.length - 1]);
+  });
+
+  function noticeAction(a: { label: string; href: string; confirm?: string }) {
+    if (a.confirm && !confirm(a.confirm)) return;
+    location.href = a.href;
+  }
+
   function scroller(): HTMLElement | null {
     return root?.closest('.tab') as HTMLElement | null;
   }
@@ -163,7 +178,7 @@
       <Icon name="search" size={20} />
       <input
         type="search"
-        placeholder="Search favorites, playlists & library"
+        placeholder="Search Spotify, favorites & library"
         bind:value={query}
         oninput={onSearchInput}
         enterkeyhint="search"
@@ -232,11 +247,21 @@
       <h2 class="title">{current.title}</h2>
     {/if}
 
+    {#if current.result?.notice}
+      <div class="notice-card">
+        <p>{current.result.notice.text}</p>
+        {#if current.result.notice.action}
+          {@const a = current.result.notice.action}
+          <button class="pill" class:on={!a.confirm} onclick={() => noticeAction(a)}>{a.label}</button>
+        {/if}
+      </div>
+    {/if}
+
     {#if current.error}
       <div class="empty"><h3>Couldn't load this</h3><p>{current.error}</p><button class="pill" onclick={() => load(current)}>Try again</button></div>
     {:else if current.result}
       {#if current.result.items.length === 0}
-        <div class="empty">Nothing here yet.</div>
+        {#if !current.result.notice}<div class="empty">Nothing here yet.</div>{/if}
       {:else}
         {#if current.result.total > 20}<div class="count">{current.result.total} items</div>{/if}
         <div class="list">
@@ -383,6 +408,24 @@
     background: var(--accent-soft);
     font-weight: 700;
     font-size: 14px;
+  }
+  .notice-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+    border-radius: var(--radius);
+    background: rgba(18, 18, 24, 0.85);
+    border: 1px solid var(--border-strong);
+  }
+  .notice-card p {
+    margin: 0;
+    flex: 1 1 220px;
+    font-size: 14px;
+    color: var(--text-dim);
   }
   .count {
     margin: 0 4px 8px;

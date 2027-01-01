@@ -10,6 +10,17 @@ import { SonosDevice, SonosDeviceDiscovery } from '@svrooij/sonos';
 import { soap, SonosSoapError } from './soap.js';
 import { buildMetadata, DidlObject, formatTime, parseDidl, parseDidlSingle, parseTime } from './didl.js';
 import { getSettings, saveSettings } from './store.js';
+import { UserError } from './errors.js';
+import {
+  SonosSpotifyAccount,
+  spotifyBrowse,
+  spotifyConfigured,
+  spotifyLinked,
+  spotifySearch,
+  spotifyUser,
+} from './spotify.js';
+
+export { UserError };
 
 // ---------------------------------------------------------------- types shared with the client
 
@@ -167,9 +178,6 @@ function yearOf(date: string | undefined): string | undefined {
   return date ? /^(\d{4})/.exec(date)?.[1] : undefined;
 }
 
-/** An error caused by the request (shown to the user as-is, not logged as a bridge fault). */
-export class UserError extends Error {}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- the system
@@ -186,6 +194,7 @@ export class SonosSystem extends EventEmitter {
   private subscribed = new Set<string>();
   private topologyWatcher?: string;
   private favoritesCache?: { at: number; items: BrowseItem[] };
+  private spotifyAcct?: { at: number; acct: SonosSpotifyAccount };
   private pollTimer?: NodeJS.Timeout;
   private topoTimer?: NodeJS.Timeout;
 
@@ -881,11 +890,22 @@ export class SonosSystem extends EventEmitter {
           }
         }
       } catch (err) {
+        const isSpotify = /spotify/i.test(item.uri);
+        const spotifyHint = () =>
+          new UserError(
+            'Sonos couldn’t play this Spotify item. Check that Spotify is added in the Sonos app; if it is, see “Spotify troubleshooting” in the README.',
+          );
         // Some favorites are really streams in disguise – fall back to playing them directly.
         if (err instanceof SonosSoapError && (action === 'now' || action === 'replace')) {
-          await playDirect();
+          try {
+            await playDirect();
+          } catch (err2) {
+            if (isSpotify) throw spotifyHint();
+            throw err2;
+          }
           return;
         }
+        if (err instanceof SonosSoapError && isSpotify) throw spotifyHint();
         throw err;
       }
     });
@@ -962,10 +982,19 @@ export class SonosSystem extends EventEmitter {
     if (id === 'root' || !id) {
       const items = [
         folder('FV:2', 'Sonos Favorites', 'Your saved stations, playlists & albums'),
+        folder(
+          'sp:root',
+          'Spotify',
+          spotifyLinked() ? 'Your playlists, albums, artists & liked songs' : spotifyConfigured() ? 'Tap to connect your account' : 'Not set up yet',
+        ),
         folder('SQ:', 'Sonos Playlists'),
         folder('lib', 'Music Library', 'Music from your shared folders'),
       ];
       return { id: 'root', title: 'Music', items, total: items.length, start: 0 };
+    }
+    if (id.startsWith('sp:')) {
+      const acct = spotifyLinked() ? await this.spotifyAccount().catch(() => undefined) : undefined;
+      return spotifyBrowse(id, start, count, acct);
     }
     if (id === 'lib') {
       const items = [
@@ -1021,20 +1050,121 @@ export class SonosSystem extends EventEmitter {
         return [];
       }
     };
-    const [favs, playlists, artists, albums, tracks] = await Promise.all([
+    const spotify = async () => {
+      if (!spotifyLinked()) return [];
+      const acct = await this.spotifyAccount().catch(() => undefined);
+      try {
+        return await spotifySearch(term, acct);
+      } catch (err) {
+        console.warn('[spotify] search failed:', (err as Error).message);
+        return [{ title: 'Spotify', items: [{ id: 'sp:error', title: 'Spotify search failed', subtitle: (err as Error).message, kind: 'folder' as const, browsable: false }] }];
+      }
+    };
+    const [favs, playlists, sp, artists, albums, tracks] = await Promise.all([
       this.favorites().catch(() => []),
       this.browseRaw('SQ:', 0, 500).then((r) => r.objs.map((o) => this.toBrowseItem(o))).catch(() => []),
+      spotify(),
       lib('A:ALBUMARTIST'),
       lib('A:ALBUM'),
       lib('A:TRACKS'),
     ]);
     const match = (i: BrowseItem) => i.title.toLowerCase().includes(lower) || !!i.subtitle?.toLowerCase().includes(lower);
+    const libPrefix = sp.length ? 'Library · ' : '';
     return [
       { title: 'Favorites', items: favs.filter(match) },
       { title: 'Sonos Playlists', items: playlists.filter(match) },
-      { title: 'Artists', items: artists },
-      { title: 'Albums', items: albums },
-      { title: 'Songs', items: tracks },
+      ...sp,
+      { title: `${libPrefix}Artists`, items: artists },
+      { title: `${libPrefix}Albums`, items: albums },
+      { title: `${libPrefix}Songs`, items: tracks },
     ].filter((s) => s.items.length > 0);
+  }
+
+  // ------------------------------------------------ Spotify account (as known to the speakers)
+
+  /**
+   * Work out how this household's speakers refer to their Spotify account (service id,
+   * account serial number and account descriptor). These must be embedded in every
+   * Spotify URI we hand to Sonos.
+   */
+  async spotifyAccount(force = false): Promise<SonosSpotifyAccount> {
+    if (!force && this.spotifyAcct && Date.now() - this.spotifyAcct.at < 10 * 60_000) return this.spotifyAcct.acct;
+    const descFor = (sid: number) => `SA_RINCON${sid * 256 + 7}_X_#Svc${sid * 256 + 7}-0-Token`;
+    const done = (acct: SonosSpotifyAccount) => {
+      this.spotifyAcct = { at: Date.now(), acct };
+      return acct;
+    };
+
+    // 1. Explicit override.
+    const envSid = Number(process.env.SPOTIFY_SONOS_SID);
+    const envSn = Number(process.env.SPOTIFY_SONOS_SN);
+    if (envSid > 0 && envSn >= 0 && process.env.SPOTIFY_SONOS_SN) {
+      return done({ sid: envSid, sn: envSn, desc: process.env.SPOTIFY_SONOS_DESC || descFor(envSid), source: 'environment' });
+    }
+
+    // 2. Spotify items the Sonos app already created (favorites, queues) – the most reliable source.
+    const candidates: { uri: string; desc?: string; where: string }[] = [];
+    try {
+      const { objs } = await this.browseRaw('FV:2', 0, 500);
+      for (const o of objs) if (o.uri) candidates.push({ uri: o.uri, desc: parseDidlSingle(o.resMD)?.desc, where: 'Sonos Favorites' });
+    } catch {
+      /* ignore */
+    }
+    for (const t of this.topology) {
+      const host = this.players.get(t.coordinator)?.host;
+      if (!host) continue;
+      try {
+        const res = await soap(host, 'ContentDirectory', 'Browse', {
+          ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: '*', StartingIndex: 0, RequestedCount: 200, SortCriteria: '',
+        });
+        for (const o of parseDidl(res.Result)) if (o.uri) candidates.push({ uri: o.uri, desc: o.desc, where: 'a queue' });
+      } catch {
+        /* ignore */
+      }
+    }
+    let sidOnly: { sid: number; desc?: string } | undefined;
+    for (const c of candidates) {
+      if (!/spotify/i.test(c.uri)) continue;
+      const sid = Number(/[?&]sid=(\d+)/.exec(c.uri)?.[1]);
+      const snText = /[?&]sn=(\d+)/.exec(c.uri)?.[1];
+      if (!sid) continue;
+      const desc = c.desc && /^SA_RINCON\d+_/.test(c.desc) ? c.desc : undefined;
+      if (snText == null) {
+        sidOnly ??= { sid, desc };
+        continue;
+      }
+      return done({ sid, sn: Number(snText), desc: desc ?? descFor(sid), source: `found in ${c.where}` });
+    }
+
+    // 3. The speaker's list of linked accounts (not available on every firmware).
+    try {
+      const res = await fetch(`http://${this.anyHost()}:1400/status/accounts`, { signal: AbortSignal.timeout(4000) });
+      const xml = await res.text();
+      for (const tag of xml.match(/<Account\b[^>]*>/g) ?? []) {
+        const type = Number(/Type="(\d+)"/.exec(tag)?.[1]);
+        const sn = Number(/SerialNum="(\d+)"/.exec(tag)?.[1]);
+        if (/Deleted="1"/.test(tag) || Number.isNaN(sn)) continue;
+        if (type === 3079 || type === 2311) {
+          const sid = (type - 7) / 256;
+          if (sidOnly && sidOnly.sid !== sid) continue;
+          return done({ sid, sn, desc: sidOnly?.desc ?? descFor(sid), source: 'speaker account list' });
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    // 4. Best guess for a current S2 system.
+    if (sidOnly) return done({ sid: sidOnly.sid, sn: 1, desc: sidOnly.desc ?? descFor(sidOnly.sid), source: 'partly guessed (account number assumed to be 1)' });
+    return done({ sid: 12, sn: 1, desc: descFor(12), source: 'guessed (favourite any Spotify playlist in the Sonos app to detect it properly)' });
+  }
+
+  async spotifyStatus() {
+    return {
+      configured: spotifyConfigured(),
+      linked: spotifyLinked(),
+      user: spotifyUser()?.name,
+      sonosAccount: this.ready ? await this.spotifyAccount(true).catch((e) => ({ error: (e as Error).message })) : null,
+    };
   }
 }

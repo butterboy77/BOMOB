@@ -19,12 +19,12 @@ You open it on your phone, add it to your home screen, and it works like an app.
 - The link button opens a checklist for grouping and ungrouping rooms.
 
 **MUSIC**
-- Browse Sonos Favorites, Sonos Playlists and your Music Library (artists, albums, songs, genres, composers, imported playlists, folders).
-- Search across favorites, playlists and the library.
+- Browse Sonos Favorites, **Spotify** (your playlists, saved albums, liked songs, followed artists, recently played), Sonos Playlists and your Music Library (artists, albums, songs, genres, composers, imported playlists, folders).
+- Search across Spotify, favorites, playlists and the library.
 - Tapping an album, playlist or artist only opens it. Choosing anything to play **always** asks:
   *Play now*, *Play next*, *Replace queue*, or *Add to end of queue*.
   (Radio stations can only be played directly, so they just offer *Play now*.)
-- Tip: anything saved as a Sonos Favorite in the Sonos app, including Spotify playlists and albums, can be played from here.
+- Tip: anything saved as a Sonos Favorite in the Sonos app can be played from here, even without setting up Spotify below.
 
 **QUEUE**
 - Clear **Shuffle** on/off and **Repeat** off/all/one buttons.
@@ -77,6 +77,36 @@ Phones only install a web app over HTTPS. Put BOMOB behind your reverse proxy. F
 
 Then open the HTTPS address on your phone and choose *Add to Home Screen* (iOS: Share → Add to Home Screen).
 
+### Spotify (optional)
+
+BOMOB searches and browses Spotify with **your own** free Spotify developer app. Playback then goes through the
+Spotify account that is already added in the Sonos app. There's no separate Spotify login on the speakers, and no client secret to keep.
+
+1. Go to <https://developer.spotify.com/dashboard>, sign in, and choose **Create app**.
+   - **Redirect URI:** `https://<your BOMOB address>/api/spotify/callback` (for example `https://bomob.example.com/api/spotify/callback`).
+     Spotify requires HTTPS here, so use the address you set up in your reverse proxy.
+   - **Which API/SDKs:** tick **Web API**. Save.
+2. Open the app's **Settings** and copy the **Client ID**. You don't need the client secret.
+3. Under **User Management**, add the Spotify account you'll connect with (apps in development mode only work for listed users).
+4. Add the Client ID to `docker-compose.yml`, then run `docker compose up -d`:
+   ```yaml
+   environment:
+     - SPOTIFY_CLIENT_ID=your-client-id
+   ```
+5. Open BOMOB **through its HTTPS address**, go to **MUSIC → Spotify → Connect Spotify**, and approve.
+   Every device in the house then shares that connection.
+
+**Spotify troubleshooting**
+
+- *"Invalid redirect URI"* on Spotify's page: the Redirect URI in the Spotify dashboard must match exactly what BOMOB sends,
+  which is `https://<the address in your browser>/api/spotify/callback`. If they differ (for example behind an unusual proxy setup),
+  set `SPOTIFY_REDIRECT_URI` to the URI you registered.
+- *Browsing works but playing fails*: BOMOB has to know how your speakers refer to your Spotify account. Open
+  `https://<your BOMOB address>/api/spotify/status` and look at `sonosAccount.source`. If it says *guessed*, save any Spotify playlist
+  as a favourite in the Sonos app, then restart the container so BOMOB can detect it. You can also set `SPOTIFY_SONOS_SID` and `SPOTIFY_SONOS_SN` by hand.
+- Spotify no longer lets apps like this open Spotify-made playlists (e.g. Discover Weekly). Save them as a Sonos Favorite to play them from BOMOB.
+- *Liked Songs* can be browsed and played track by track, but not yet played all at once.
+
 ### Configuration
 
 All settings are optional environment variables:
@@ -90,7 +120,10 @@ All settings are optional environment variables:
 | `SONOS_DISABLE_EVENTS` | – | Set to `1` to rely on polling only. |
 | `POLL_INTERVAL_MS` | `4000` | Background refresh interval (a fall-back; events make updates instant). |
 | `QUEUE_MAX` | `2000` | Maximum number of queue items sent to the app. |
-| `DATA_DIR` | `/data` | Where settings (room order) are stored. |
+| `SPOTIFY_CLIENT_ID` | – | Client ID of your Spotify developer app; enables Spotify browse and search. |
+| `SPOTIFY_REDIRECT_URI` | *(auto)* | Override the sign-in callback address, if auto-detection doesn't match what you registered. |
+| `SPOTIFY_SONOS_SID` / `SPOTIFY_SONOS_SN` | *(auto)* | Override the detected Spotify service id / account number used by your speakers. |
+| `DATA_DIR` | `/data` | Where settings (room order, Spotify sign-in) are stored. |
 
 The volume step (2) and the pop-up timeout (6 s) are constants in [`client/src/lib/config.ts`](client/src/lib/config.ts).
 
@@ -122,7 +155,8 @@ every open app over a WebSocket. Commands are plain JSON `POST`s to `/api/...`.
 
 ## Roadmap
 
-- Phase 2: Spotify and other streaming services (browse and search), sleep timer, alarms, EQ.
+- Spotify: play Liked Songs as a whole, artist radio.
+- Other streaming services, sleep timer, alarms, EQ.
 - Additional lookups for track details (e.g. MusicBrainz) where the music source provides little.
 
 ## License
