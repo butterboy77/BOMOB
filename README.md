@@ -111,6 +111,13 @@ Spotify account that is already added in the Sonos app. There's no separate Spot
 - Spotify no longer lets apps like this open Spotify-made playlists (e.g. Discover Weekly). Save them as a Sonos Favorite to play them from BOMOB.
 - *Liked Songs* can be browsed and played track by track, but not yet played all at once.
 
+### Other music services (experimental)
+
+`https://<your BOMOB address>/api/services` lists the music services your speakers offer and how each one signs in.
+Add `?probe=<id>` to test whether a service's menu can be opened. Services that need a one-time link
+(for example Sonos Radio) can be linked at `/api/services/<id>/link`. BOMOB stores that link in its data folder,
+never on the speakers. Browsing these services from the MUSIC tab is still in development.
+
 ### Configuration
 
 All settings are optional environment variables:

@@ -11,6 +11,7 @@ import { soap, SonosSoapError } from './soap.js';
 import { buildMetadata, DidlObject, formatTime, parseDidl, parseDidlSingle, parseTime } from './didl.js';
 import { getSettings, saveSettings } from './store.js';
 import { UserError } from './errors.js';
+import { describeError, MusicServices } from './musicservices.js';
 import {
   SonosSpotifyAccount,
   spotifyBrowse,
@@ -199,6 +200,8 @@ export class SonosSystem extends EventEmitter {
   private topoTimer?: NodeJS.Timeout;
 
   ready = false;
+  /** Sonos music services (Sonos Radio, Triple M, …) via the Sonos Music API. */
+  readonly services = new MusicServices(() => this.anyHost());
   status = 'Starting…';
 
   // ------------------------------------------------ lifecycle
@@ -1188,37 +1191,32 @@ export class SonosSystem extends EventEmitter {
    * and (for Sonos Radio) whether its top-level menu can be opened from outside the Sonos app.
    */
   async musicServicesReport(probeId?: number) {
-    const dev = new SonosDevice(this.anyHost(), 1400);
-    const list = await dev.MusicServicesService.ListAndParseAvailableServices();
-    const services = list
-      .map((s) => ({ id: s.Id, name: s.Name, auth: s.Policy?.Auth }))
+    const list = await this.services.list();
+    const services = [...list]
+      .map((s) => ({ id: s.id, name: s.name, auth: s.auth, ...(this.services.isLinked(s.id) ? { linked: true } : {}) }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
     // Try to open a service's top-level menu from outside the Sonos app.
     const menuTest = async (id: number) => {
-      const svc = list.find((s) => s.Id === id);
+      const svc = list.find((s) => s.id === id);
       if (!svc) return { id, found: false };
-      const out: Record<string, unknown> = { id, name: svc.Name, auth: svc.Policy?.Auth };
+      const out: Record<string, unknown> = { id, name: svc.name, auth: svc.auth, linked: this.services.isLinked(id) };
       try {
-        const client = await dev.MusicServicesClient(id);
-        const menu = await Promise.race([
-          client.GetMetadata({ id: 'root', index: 0, count: 25, recursive: false }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out after 10s')), 10_000)),
-        ]);
-        const entries = [...(menu?.mediaCollection ?? []), ...(menu?.mediaMetadata ?? [])] as { title: string; itemType: string; id: string }[];
-        out.menuTest =
-          entries.length > 0
-            ? { ok: true, total: menu.total, items: entries.map((i) => `${i.title}  [${i.itemType}]  ${i.id}`) }
-            : { ok: false, error: 'The service answered, but with an empty or unexpected menu', raw: JSON.stringify(menu ?? null).slice(0, 500) };
+        const menu = await this.services.menu(id, 'root', 0, 25);
+        const items = menu.entries.map((i) => `${i.title}  [${i.itemType}]  ${i.id}`);
+        out.menuTest = items.length ? { ok: true, total: menu.total, items } : { ok: false, error: 'The service answered, but with an empty menu' };
       } catch (err) {
-        out.menuTest = { ok: false, error: (err as Error).message };
+        out.menuTest = { ok: false, error: describeError(err) };
+      }
+      if ((svc.auth === 'DeviceLink' || svc.auth === 'AppLink') && !this.services.isLinked(id)) {
+        out.howToLink = `Open /api/services/${id}/link to link ${svc.name} to BOMOB`;
       }
       return out;
     };
 
-    const sr = list.find((s) => /sonos radio/i.test(s.Name)) ?? list.find((s) => s.Id === 303);
+    const sr = list.find((s) => /sonos radio/i.test(s.name)) ?? list.find((s) => s.id === 303);
     return {
-      sonosRadio: sr ? await menuTest(sr.Id) : { found: false },
+      sonosRadio: sr ? await menuTest(sr.id) : { found: false },
       ...(probeId ? { probe: await menuTest(probeId) } : {}),
       hint: 'Add ?probe=<id> to this address to test any service’s menu, e.g. ?probe=259',
       services,

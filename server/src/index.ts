@@ -170,6 +170,50 @@ app.get('/api/spotify/status', wrap(async () => sonos.spotifyStatus()));
 /** Diagnostic: music services offered by the speakers, and whether Sonos Radio can be browsed. */
 app.get('/api/services', wrap(async (req) => sonos.musicServicesReport(Number(req.query.probe) || undefined)));
 
+// ---- Experimental: link a music service (e.g. Sonos Radio) to BOMOB. Simple pages usable from a phone.
+const page = (title: string, body: string) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#050507;color:#fff;max-width:560px;margin:0 auto;padding:28px 20px;line-height:1.5}
+a.btn,button{display:inline-block;margin:10px 10px 0 0;padding:12px 18px;border-radius:12px;background:#ff2d55;color:#fff;text-decoration:none;font-weight:700;border:0;font-size:16px}
+a.sec{background:transparent;border:1.5px solid rgba(255,255,255,.4)}code{font-size:22px;font-weight:800;letter-spacing:.1em;background:#1b1b22;padding:6px 10px;border-radius:8px}
+.err{border:1px solid #ff2d55;background:rgba(255,45,85,.12);padding:12px;border-radius:10px}li{margin:4px 0}small{color:rgba(255,255,255,.6)}</style></head><body>${body}</body></html>`;
+const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+app.get('/api/services/:id/link', async (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    const l = await sonos.services.startLink(id);
+    res.send(page(`Link ${esc(l.service)}`, `<h2>Link ${esc(l.service)} to BOMOB</h2>
+<p>1. Open the ${esc(l.service)} approval page and sign in with your account.</p>
+${l.showLinkCode ? `<p>If it asks for a code, enter: <code>${esc(l.linkCode)}</code></p>` : ''}
+<a class="btn" href="${esc(l.regUrl)}" target="_blank" rel="noopener">Open approval page</a>
+<p style="margin-top:28px">2. When you've approved it, come back here and tap:</p>
+<a class="btn sec" href="/api/services/${id}/link/finish">I've approved it, continue</a>
+<p><small>Link page: ${esc(l.regUrl)}</small></p>`));
+  } catch (err) {
+    res.status(400).send(page('Link failed', `<h2>Couldn't start linking</h2><p class="err">${esc((err as Error).message)}</p>`));
+  }
+});
+
+app.get('/api/services/:id/link/finish', async (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    const done = await sonos.services.finishLink(id);
+    let menu = '';
+    try {
+      const m = await sonos.services.menu(id, 'root', 0, 25);
+      menu = `<p>Top-level menu (${m.total} items):</p><ul>${m.entries.map((e) => `<li>${esc(e.title)} <small>[${esc(e.itemType)}]</small></li>`).join('')}</ul>`;
+    } catch (err) {
+      menu = `<p class="err">Linked, but opening the menu failed: ${esc((err as Error).message)}</p>`;
+    }
+    res.send(page('Linked', `<h2>${esc(done.service)} is linked${done.nickname ? ` (${esc(done.nickname)})` : ''}</h2>${menu}<a class="btn sec" href="/">Back to BOMOB</a>`));
+  } catch (err) {
+    res.status(400).send(page('Not linked yet', `<h2>Not linked yet</h2><p class="err">${esc((err as Error).message)}</p>
+<a class="btn" href="/api/services/${id}/link/finish">Try again</a><a class="btn sec" href="/api/services/${id}/link">Start over</a>`));
+  }
+});
+
+app.get('/api/services/:id/menu', wrap(async (req) => sonos.services.menu(Number(req.params.id), String(req.query.item ?? 'root'), Number(req.query.index ?? 0) || 0)));
+
 const backToApp = (res: Response, params: Record<string, string>) => res.redirect(`/?${new URLSearchParams(params)}`);
 
 app.get('/api/spotify/login', (req, res) => {

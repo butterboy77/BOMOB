@@ -22,10 +22,12 @@ function respond(action: string, args: Record<string, string>): Record<string, s
     case 'GetVolume': return { CurrentVolume: 25 };
     case 'GetMute': return { CurrentMute: 0 };
     case 'ListAvailableServices': return {
-      AvailableServiceDescriptorList: '<Services><Service Id="303" Name="Sonos Radio" Version="1.1" Uri="http://127.0.0.1:1400/smapi" SecureUri="http://127.0.0.1:1400/smapi" ContainerType="MService" Capabilities="1234"><Policy Auth="Anonymous" PollInterval="30"/></Service><Service Id="12" Name="Spotify" Version="1.1" Uri="https://spotify-v5.ws.sonos.com/smapi" SecureUri="https://spotify-v5.ws.sonos.com/smapi" ContainerType="MService" Capabilities="1"><Policy Auth="AppLink" PollInterval="30"/></Service><Service Id="254" Name="TuneIn" Version="1.1" Uri="http://x" SecureUri="https://x" ContainerType="MService" Capabilities="1"><Policy Auth="Anonymous"/></Service></Services>',
+      AvailableServiceDescriptorList: '<Services><Service Id="303" Name="Sonos Radio" Version="1.1" Uri="http://127.0.0.1:9998/smapi" SecureUri="http://127.0.0.1:9998/smapi" ContainerType="MService" Capabilities="1234"><Policy Auth="DeviceLink" PollInterval="30"/></Service><Service Id="12" Name="Spotify" Version="1.1" Uri="https://spotify-v5.ws.sonos.com/smapi" SecureUri="https://spotify-v5.ws.sonos.com/smapi" ContainerType="MService" Capabilities="1"><Policy Auth="AppLink" PollInterval="30"/></Service><Service Id="254" Name="TuneIn" Version="1.1" Uri="http://x" SecureUri="https://x" ContainerType="MService" Capabilities="1"><Policy Auth="Anonymous"/></Service></Services>',
       AvailableServiceTypeList: '3079,77575',
       AvailableServiceListVersion: 'RINCON_1',
     };
+    case 'GetString': return { StringValue: args.VariableName === 'R_TrialZPSerial' ? '00-0E-58-00-00-01:A' : '' };
+    case 'GetHouseholdID': return { CurrentHouseholdID: 'Sonos_mockHousehold' };
     case 'SetPlayMode': playMode = args.NewPlayMode; return {};
     case 'AddURIToQueue': return { FirstTrackNumberEnqueued: 3, NumTracksAdded: 10, NewQueueLength: 15 };
     case 'RemoveTrackRangeFromQueue': queue.splice(Number(args.StartingIndex) - 1, 1); return { NewUpdateID: 9 };
