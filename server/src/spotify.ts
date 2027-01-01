@@ -335,8 +335,12 @@ async function cached<T>(key: string, ms: number, fn: () => Promise<T>): Promise
 
 const folder = (id: string, title: string, subtitle?: string): BrowseItem => ({ id, title, subtitle, kind: 'folder', browsable: true });
 
+type Notice = { text: string; action?: { label: string; href: string; confirm?: string } };
 export interface SpotifyBrowseResult extends BrowseResult {
-  notice?: { text: string; action?: { label: string; href: string; confirm?: string } };
+  /** Prominent card above the list. */
+  notice?: Notice;
+  /** Small, unobtrusive line below the list. */
+  footer?: Notice;
 }
 
 export async function spotifyBrowse(
@@ -375,8 +379,8 @@ export async function spotifyBrowse(
     ];
     return {
       ...result('Spotify', items, items.length),
-      notice: {
-        text: `Connected as ${tokens.user?.name ?? 'your Spotify account'}.`,
+      footer: {
+        text: `Connected as ${tokens.user?.name ?? 'your Spotify account'}`,
         action: { label: 'Disconnect', href: '/api/spotify/logout', confirm: 'Disconnect Spotify from BOMOB?' },
       },
     };

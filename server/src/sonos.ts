@@ -1102,39 +1102,15 @@ export class SonosSystem extends EventEmitter {
       return done({ sid: envSid, sn: envSn, desc: process.env.SPOTIFY_SONOS_DESC || descFor(envSid), source: 'environment' });
     }
 
-    // 2. Spotify items the Sonos app already created (favorites, queues) – the most reliable source.
-    const candidates: { uri: string; desc?: string; where: string }[] = [];
-    try {
-      const { objs } = await this.browseRaw('FV:2', 0, 500);
-      for (const o of objs) if (o.uri) candidates.push({ uri: o.uri, desc: parseDidlSingle(o.resMD)?.desc, where: 'Sonos Favorites' });
-    } catch {
-      /* ignore */
+    // 2. Spotify items written by the Sonos app itself, in order of trust. Queues come last because
+    //    they may also contain items BOMOB queued (which would repeat any earlier wrong guess).
+    const seen = await this.spotifySightings();
+    const bySource = (where: string) => seen.filter((x) => x.where === where && x.sn != null);
+    for (const where of ['Sonos Favorites', 'Sonos Playlists']) {
+      const best = bySource(where).sort((a, b) => b.count - a.count)[0];
+      if (best) return done({ sid: best.sid, sn: best.sn!, desc: best.desc ?? descFor(best.sid), source: `found in ${where}` });
     }
-    for (const t of this.topology) {
-      const host = this.players.get(t.coordinator)?.host;
-      if (!host) continue;
-      try {
-        const res = await soap(host, 'ContentDirectory', 'Browse', {
-          ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: '*', StartingIndex: 0, RequestedCount: 200, SortCriteria: '',
-        });
-        for (const o of parseDidl(res.Result)) if (o.uri) candidates.push({ uri: o.uri, desc: o.desc, where: 'a queue' });
-      } catch {
-        /* ignore */
-      }
-    }
-    let sidOnly: { sid: number; desc?: string } | undefined;
-    for (const c of candidates) {
-      if (!/spotify/i.test(c.uri)) continue;
-      const sid = Number(/[?&]sid=(\d+)/.exec(c.uri)?.[1]);
-      const snText = /[?&]sn=(\d+)/.exec(c.uri)?.[1];
-      if (!sid) continue;
-      const desc = c.desc && /^SA_RINCON\d+_/.test(c.desc) ? c.desc : undefined;
-      if (snText == null) {
-        sidOnly ??= { sid, desc };
-        continue;
-      }
-      return done({ sid, sn: Number(snText), desc: desc ?? descFor(sid), source: `found in ${c.where}` });
-    }
+    const sidHint = seen.find((x) => x.where !== 'a queue');
 
     // 3. The speaker's list of linked accounts (not available on every firmware).
     try {
@@ -1146,17 +1122,65 @@ export class SonosSystem extends EventEmitter {
         if (/Deleted="1"/.test(tag) || Number.isNaN(sn)) continue;
         if (type === 3079 || type === 2311) {
           const sid = (type - 7) / 256;
-          if (sidOnly && sidOnly.sid !== sid) continue;
-          return done({ sid, sn, desc: sidOnly?.desc ?? descFor(sid), source: 'speaker account list' });
+          if (sidHint && sidHint.sid !== sid) continue;
+          return done({ sid, sn, desc: sidHint?.desc ?? descFor(sid), source: 'speaker account list' });
         }
       }
     } catch {
       /* ignore */
     }
 
-    // 4. Best guess for a current S2 system.
-    if (sidOnly) return done({ sid: sidOnly.sid, sn: 1, desc: sidOnly.desc ?? descFor(sidOnly.sid), source: 'partly guessed (account number assumed to be 1)' });
-    return done({ sid: 12, sn: 1, desc: descFor(12), source: 'guessed (favourite any Spotify playlist in the Sonos app to detect it properly)' });
+    // 4. Queues (less reliable, see above).
+    const q = bySource('a queue').sort((a, b) => b.count - a.count)[0];
+    if (q) return done({ sid: q.sid, sn: q.sn!, desc: q.desc ?? descFor(q.sid), source: 'found in a queue (less reliable; save a Spotify favourite in the Sonos app)' });
+
+    // 5. Best guess for a current S2 system.
+    if (sidHint) return done({ sid: sidHint.sid, sn: 1, desc: sidHint.desc ?? descFor(sidHint.sid), source: 'partly guessed (account number assumed to be 1)' });
+    return done({ sid: 12, sn: 1, desc: descFor(12), source: 'guessed (save any Spotify playlist as a favourite in the Sonos app to detect it properly)' });
+  }
+
+  /** Every distinct Spotify account reference found on Sonos-created items (for detection and diagnostics). */
+  private async spotifySightings(): Promise<{ where: string; sid: number; sn?: number; desc?: string; count: number; example: string }[]> {
+    const raw: { where: string; uri: string; desc?: string; title: string }[] = [];
+    const add = (where: string, objs: DidlObject[], descOf: (o: DidlObject) => string | undefined) => {
+      for (const o of objs) if (o.uri && /spotify/i.test(o.uri)) raw.push({ where, uri: o.uri, desc: descOf(o), title: o.title });
+    };
+    try {
+      add('Sonos Favorites', (await this.browseRaw('FV:2', 0, 500)).objs, (o) => parseDidlSingle(o.resMD)?.desc);
+    } catch {
+      /* ignore */
+    }
+    try {
+      const lists = (await this.browseRaw('SQ:', 0, 20)).objs.slice(0, 8);
+      for (const l of lists) add('Sonos Playlists', (await this.browseRaw(l.id, 0, 50)).objs, (o) => o.desc);
+    } catch {
+      /* ignore */
+    }
+    for (const t of this.topology) {
+      const host = this.players.get(t.coordinator)?.host;
+      if (!host) continue;
+      try {
+        const res = await soap(host, 'ContentDirectory', 'Browse', {
+          ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: '*', StartingIndex: 0, RequestedCount: 200, SortCriteria: '',
+        });
+        add('a queue', parseDidl(res.Result), (o) => o.desc);
+      } catch {
+        /* ignore */
+      }
+    }
+    const groups = new Map<string, { where: string; sid: number; sn?: number; desc?: string; count: number; example: string }>();
+    for (const r of raw) {
+      const sid = Number(/[?&]sid=(\d+)/.exec(r.uri)?.[1]);
+      if (!sid) continue;
+      const snText = /[?&]sn=(\d+)/.exec(r.uri)?.[1];
+      const sn = snText == null ? undefined : Number(snText);
+      const desc = r.desc && /^SA_RINCON\d+_/.test(r.desc) ? r.desc : undefined;
+      const key = `${r.where}|${sid}|${sn}|${desc}`;
+      const g = groups.get(key);
+      if (g) g.count++;
+      else groups.set(key, { where: r.where, sid, sn, desc, count: 1, example: r.title });
+    }
+    return [...groups.values()];
   }
 
   async spotifyStatus() {
@@ -1165,6 +1189,7 @@ export class SonosSystem extends EventEmitter {
       linked: spotifyLinked(),
       user: spotifyUser()?.name,
       sonosAccount: this.ready ? await this.spotifyAccount(true).catch((e) => ({ error: (e as Error).message })) : null,
+      seenOnSonosItems: this.ready ? await this.spotifySightings().catch(() => []) : [],
     };
   }
 }

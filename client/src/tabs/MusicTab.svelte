@@ -271,6 +271,16 @@
           <div class="more" use:sentinel>{current.loading ? 'Loading more…' : ''}</div>
         {/if}
       {/if}
+      {#if current.result.footer}
+        <div class="footer">
+          <span>{current.result.footer.text}</span>
+          {#if current.result.footer.action}
+            {@const fa = current.result.footer.action}
+            <span aria-hidden="true">·</span>
+            <button class="footer-link" onclick={() => noticeAction(fa)}>{fa.label}</button>
+          {/if}
+        </div>
+      {/if}
     {:else}
       <div class="empty">{app.ready ? 'Loading…' : 'Waiting for speakers…'}</div>
     {/if}
@@ -426,6 +436,23 @@
     flex: 1 1 220px;
     font-size: 14px;
     color: var(--text-dim);
+  }
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 40px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .footer-link {
+    font-size: 12px;
+    color: var(--text-faint);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    padding: 8px 4px;
   }
   .count {
     margin: 0 4px 8px;

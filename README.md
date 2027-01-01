@@ -88,11 +88,12 @@ Spotify account that is already added in the Sonos app. There's no separate Spot
    - **Which API/SDKs:** tick **Web API**. Save.
 2. Open the app's **Settings** and copy the **Client ID**. You don't need the client secret.
 3. Under **User Management**, add the Spotify account you'll connect with (apps in development mode only work for listed users).
-4. Add the Client ID to `docker-compose.yml`, then run `docker compose up -d`:
-   ```yaml
-   environment:
-     - SPOTIFY_CLIENT_ID=your-client-id
+4. Next to `docker-compose.yml`, copy `.env.example` to `.env` and paste in the Client ID, then run `docker compose up -d`:
+   ```bash
+   cp .env.example .env
+   nano .env          # SPOTIFY_CLIENT_ID=your-client-id
    ```
+   `.env` is ignored by git, so it survives updates.
 5. Open BOMOB **through its HTTPS address**, go to **MUSIC → Spotify → Connect Spotify**, and approve.
    Every device in the house then shares that connection.
 
@@ -101,9 +102,12 @@ Spotify account that is already added in the Sonos app. There's no separate Spot
 - *"Invalid redirect URI"* on Spotify's page: the Redirect URI in the Spotify dashboard must match exactly what BOMOB sends,
   which is `https://<the address in your browser>/api/spotify/callback`. If they differ (for example behind an unusual proxy setup),
   set `SPOTIFY_REDIRECT_URI` to the URI you registered.
-- *Browsing works but playing fails*: BOMOB has to know how your speakers refer to your Spotify account. Open
-  `https://<your BOMOB address>/api/spotify/status` and look at `sonosAccount.source`. If it says *guessed*, save any Spotify playlist
-  as a favourite in the Sonos app, then restart the container so BOMOB can detect it. You can also set `SPOTIFY_SONOS_SID` and `SPOTIFY_SONOS_SN` by hand.
+- *Playing fails, or only 30 seconds of each track plays*: Sonos was given the wrong account number for your Spotify account.
+  BOMOB has to know how your speakers refer to it. Open `https://<your BOMOB address>/api/spotify/status`:
+  `sonosAccount` shows what's being used and where it came from, and `seenOnSonosItems` lists every Spotify account reference found on
+  your favorites, Sonos playlists and queues. If `source` doesn't say *found in Sonos Favorites*, save any Spotify playlist as a favourite
+  in the Sonos app, then restart the container. If several accounts show up, put the right `sid` and `sn` into `.env` as
+  `SPOTIFY_SONOS_SID` and `SPOTIFY_SONOS_SN`.
 - Spotify no longer lets apps like this open Spotify-made playlists (e.g. Discover Weekly). Save them as a Sonos Favorite to play them from BOMOB.
 - *Liked Songs* can be browsed and played track by track, but not yet played all at once.
 

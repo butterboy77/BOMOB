@@ -79,6 +79,8 @@ export interface BrowseResult {
   start: number;
   /** An explanatory card shown above the list, optionally with a button (e.g. "Connect Spotify"). */
   notice?: { text: string; action?: { label: string; href: string; confirm?: string } };
+  /** A small line below the list (e.g. "Connected as … · Disconnect"). */
+  footer?: { text: string; action?: { label: string; href: string; confirm?: string } };
 }
 
 export interface QueueItem {

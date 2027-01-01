@@ -14,8 +14,12 @@ services:
       # Optional: the server's LAN IP, if speakers can't reach the event listener
       # (only needed when the server has several network interfaces).
       # - SONOS_LISTENER_HOST=192.168.1.10
-      # Spotify browse/search: the Client ID of your own Spotify developer app (see README).
-      # - SPOTIFY_CLIENT_ID=your-client-id
+      # Spotify settings are read from a `.env` file next to this one (see .env.example),
+      # so your Client ID never conflicts with `git pull`.
+      - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID:-}
+      - SPOTIFY_REDIRECT_URI=${SPOTIFY_REDIRECT_URI:-}
+      - SPOTIFY_SONOS_SID=${SPOTIFY_SONOS_SID:-}
+      - SPOTIFY_SONOS_SN=${SPOTIFY_SONOS_SN:-}
     volumes:
       - bomob-data:/data   # saved room order
 
