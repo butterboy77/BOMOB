@@ -159,7 +159,16 @@ export class SpotifyHttpError extends Error {
   }
 }
 
+/**
+ * Spotify caps page sizes differently per endpoint (and has lowered some caps for personal developer
+ * apps). Remember the largest `limit` each endpoint accepted, keyed by path with ids stripped.
+ */
+const limitCaps = new Map<string, number>();
+const limitKey = (path: string) => path.replace(/\/[A-Za-z0-9]{22}(?=\/|$)/g, '/:id');
+
 async function api<T>(path: string, params: Record<string, string | number> = {}, retry = true): Promise<T> {
+  const cap = limitCaps.get(limitKey(path));
+  if (cap && typeof params.limit === 'number' && params.limit > cap) params = { ...params, limit: cap };
   const url = new URL(`${API_URL}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   const res = await fetch(url, {
@@ -178,6 +187,12 @@ async function api<T>(path: string, params: Record<string, string | number> = {}
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     const message = body.error?.message || `Spotify request failed (${res.status})`;
+    if (res.status === 400 && /invalid limit/i.test(message) && typeof params.limit === 'number' && params.limit > 1) {
+      const smaller = params.limit > 20 ? 20 : params.limit > 10 ? 10 : Math.max(1, Math.floor(params.limit / 2));
+      limitCaps.set(limitKey(path), smaller);
+      console.warn(`[spotify] ${limitKey(path)}: limit ${params.limit} rejected, using ${smaller}`);
+      return api<T>(path, { ...params, limit: smaller }, retry);
+    }
     if (res.status === 403 && /scope/i.test(message)) {
       // "Insufficient client scope": market=from_token can need a permission older sign-ins lack.
       // Retry with the account's country (or no market at all) before giving up.

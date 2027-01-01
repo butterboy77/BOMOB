@@ -82,7 +82,8 @@ export interface PlayRef {
 }
 
 /** Radio services offered under MUSIC → Radio (Sonos music-service ids). */
-const RADIO_SERVICES = (process.env.RADIO_SERVICES ?? '259,261,268')
+// Off by default for now: stations are refused by the speakers (UPnP 402) – to be revisited.
+const RADIO_SERVICES = (process.env.RADIO_SERVICES ?? '')
   .split(',')
   .map((x) => Number(x.trim()))
   .filter(Boolean);
@@ -1077,7 +1078,7 @@ export class SonosSystem extends EventEmitter {
           'Spotify',
           spotifyLinked() ? 'Your playlists, albums, artists & liked songs' : spotifyConfigured() ? 'Tap to connect your account' : 'Not set up yet',
         ),
-        folder('radio', 'Radio', 'Live stations'),
+        ...(RADIO_SERVICES.length ? [folder('radio', 'Radio', 'Live stations (experimental)')] : []),
         folder('SQ:', 'Sonos Playlists'),
         folder('lib', 'Music Library', 'Music from your shared folders'),
       ];
