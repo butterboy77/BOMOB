@@ -5,11 +5,17 @@
  * Services with Auth "DeviceLink"/"AppLink" need a one-time link: we ask the service for a link code,
  * the user approves it on the service's web page, and we receive our own token. Tokens are stored in
  * DATA_DIR (never written to the speakers).
+ *
+ * We use our own small SOAP client rather than the library's: it reports every fault format in full
+ * (the library crashes on faults without a <faultstring>), escapes values, and only sends a login
+ * token once we actually have one.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SmapiClient, SonosDevice } from '@svrooij/sonos';
+import { XMLParser } from 'fast-xml-parser';
+import { SonosDevice } from '@svrooij/sonos';
 import { UserError } from './errors.js';
+import { xmlEscape } from './soap.js';
 
 const DATA_DIR = process.env.DATA_DIR ?? join(process.cwd(), 'data');
 const FILE = join(DATA_DIR, 'music-services.json');
@@ -44,16 +50,44 @@ function persist(): void {
   }
 }
 
-/** Turn an SMAPI SOAP fault into something readable. */
-export function describeError(err: unknown): string {
-  const e = err as { message?: string; Fault?: Record<string, unknown> };
-  if (e?.Fault) {
-    const fs = e.Fault.faultstring as unknown;
-    const text = typeof fs === 'object' && fs ? (fs as Record<string, unknown>)['#text'] : fs;
-    const detail = e.Fault.detail ? ` (${JSON.stringify(e.Fault.detail).slice(0, 300)})` : '';
-    return `${String(text ?? 'Service error')}${detail}`;
+const parser = new XMLParser({
+  ignoreAttributes: true,
+  removeNSPrefix: true,
+  parseTagValue: false,
+  processEntities: { enabled: true, maxExpandedLength: 50_000_000, maxTotalExpansions: 10_000_000 },
+  htmlEntities: true,
+  isArray: (name) => name === 'mediaCollection' || name === 'mediaMetadata',
+});
+
+/** A SOAP fault from a music service, with its full content kept for diagnostics. */
+export class SmapiFault extends Error {
+  constructor(public readonly service: string, public readonly action: string, public readonly code: string, public readonly raw: unknown) {
+    super(code);
   }
-  return e?.message ?? String(err);
+}
+
+function faultCode(fault: Record<string, unknown>): string {
+  const text = (v: unknown): string | undefined => {
+    if (v == null) return undefined;
+    if (typeof v === 'string') return v.trim() || undefined;
+    if (typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      return text(o['#text']) ?? text(o.Text) ?? text(o.Value);
+    }
+    return String(v);
+  };
+  // SOAP 1.1: faultstring/faultcode; SOAP 1.2: Reason/Text, Code/Value.
+  return text(fault.faultstring) ?? text(fault.Reason) ?? text(fault.faultcode) ?? text(fault.Code) ?? JSON.stringify(fault).slice(0, 300);
+}
+
+/** Human readable description of any error from this module. */
+export function describeError(err: unknown): string {
+  if (err instanceof SmapiFault) {
+    const raw = err.raw as Record<string, unknown> | undefined;
+    const detail = raw?.detail ? ` (${JSON.stringify(raw.detail).slice(0, 300)})` : '';
+    return `${err.code}${detail}`;
+  }
+  return (err as Error)?.message ?? String(err);
 }
 
 function tzOffset(): string {
@@ -100,25 +134,64 @@ export class MusicServices {
     return !!saved[id];
   }
 
-  private async client(id: number): Promise<SmapiClient> {
+  /** Call a Sonos Music API action on a service. */
+  private async call(id: number, action: string, body: Record<string, string | number | boolean> = {}, retried = false): Promise<Record<string, unknown>> {
     const ctx = await this.context();
     const svc = await this.service(id);
-    return new SmapiClient({
-      name: svc.name,
-      url: svc.url,
-      serviceId: svc.id,
-      auth: svc.auth,
-      deviceId: ctx.deviceId,
-      householdId: ctx.householdId,
-      timezone: tzOffset(),
-      authToken: saved[id]?.token,
-      key: saved[id]?.key,
-      // The service may hand out refreshed tokens; keep them (in our data folder, not on the speakers).
-      saveNewAccount: async (serviceId, key, token) => {
-        saved[serviceId] = { ...(saved[serviceId] ?? { linkedAt: new Date().toISOString() }), key, token };
-        persist();
+    const cred = saved[id];
+    const loginToken =
+      cred && (svc.auth === 'DeviceLink' || svc.auth === 'AppLink')
+        ? `<s:loginToken><s:token>${xmlEscape(cred.token)}</s:token><s:key>${xmlEscape(cred.key)}</s:key><s:householdId>${xmlEscape(ctx.householdId)}</s:householdId></s:loginToken>`
+        : '';
+    const args = Object.entries(body)
+      .map(([k, v]) => `<s:${k}>${xmlEscape(typeof v === 'boolean' ? (v ? '1' : '0') : String(v))}</s:${k}>`)
+      .join('');
+    const envelope =
+      '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:s="http://www.sonos.com/Services/1.1">' +
+      '<soap:Header>' +
+      `<s:context><s:timeZone>${tzOffset()}</s:timeZone></s:context>` +
+      `<s:credentials><s:deviceId>${xmlEscape(ctx.deviceId ?? '')}</s:deviceId><s:deviceProvider>Sonos</s:deviceProvider>${loginToken}</s:credentials>` +
+      '</soap:Header>' +
+      `<soap:Body><s:${action}>${args}</s:${action}></soap:Body></soap:Envelope>`;
+
+    const res = await fetch(svc.url, {
+      method: 'POST',
+      headers: {
+        SOAPAction: `"http://www.sonos.com/Services/1.1#${action}"`,
+        'Content-Type': 'text/xml; charset=utf-8',
+        'Accept-Language': 'en-US',
+        'User-Agent': 'Linux UPnP/1.0 Sonos/80.1-55240 (BOMOB)',
       },
+      body: envelope,
+      signal: AbortSignal.timeout(12_000),
     });
+    const text = await res.text();
+    let doc: Record<string, unknown> | undefined;
+    try {
+      doc = parser.parse(text);
+    } catch {
+      doc = undefined;
+    }
+    const bodyNode = ((doc?.Envelope as Record<string, unknown> | undefined)?.Body ?? undefined) as Record<string, unknown> | undefined;
+    if (!bodyNode) {
+      console.warn(`[services] ${svc.name} ${action}: unexpected reply (HTTP ${res.status}): ${text.slice(0, 600)}`);
+      throw new SmapiFault(svc.name, action, `Unexpected reply from ${svc.name} (HTTP ${res.status})`, { body: text.slice(0, 600) });
+    }
+    const fault = bodyNode.Fault as Record<string, unknown> | undefined;
+    if (fault) {
+      const code = faultCode(fault);
+      // Some services rotate tokens: they reply with the new one and expect a retry.
+      const refresh = (fault.detail as Record<string, Record<string, string>> | undefined)?.refreshAuthTokenResult;
+      if (!retried && /tokenRefreshRequired/i.test(code) && refresh?.authToken) {
+        saved[id] = { ...(saved[id] ?? { linkedAt: new Date().toISOString() }), token: refresh.authToken, key: refresh.privateKey ?? saved[id]?.key ?? '' };
+        persist();
+        return this.call(id, action, body, true);
+      }
+      console.warn(`[services] ${svc.name} ${action} fault: ${JSON.stringify(fault).slice(0, 800)}`);
+      throw new SmapiFault(svc.name, action, code, fault);
+    }
+    const resp = (bodyNode[`${action}Response`] ?? {}) as Record<string, unknown>;
+    return ((resp[`${action}Result`] ?? resp) as Record<string, unknown>) ?? {};
   }
 
   /** Step 1 of linking: ask the service for a link code and the web address where the user approves it. */
@@ -127,21 +200,24 @@ export class MusicServices {
     if (svc.auth !== 'DeviceLink' && svc.auth !== 'AppLink') {
       throw new UserError(`${svc.name} doesn't need linking (sign-in type: ${svc.auth})`);
     }
-    const client = await this.client(id);
-    let link: { regUrl: string; linkCode: string; showLinkCode: boolean | string; linkDeviceId?: string } | undefined;
+    const ctx = await this.context();
+    let link: Record<string, unknown> | undefined;
     try {
       if (svc.auth === 'AppLink') {
-        const res = (await client.GetAppLink()) as { authorizeAccount?: { deviceLink?: typeof link } };
-        link = res.authorizeAccount?.deviceLink;
+        const res = await this.call(id, 'getAppLink', { householdId: ctx.householdId });
+        link = (res.authorizeAccount as Record<string, unknown> | undefined)?.deviceLink as Record<string, unknown> | undefined;
       } else {
-        link = (await client.GetDeviceLinkCode()) as typeof link;
+        link = await this.call(id, 'getDeviceLinkCode', { householdId: ctx.householdId });
       }
     } catch (err) {
       throw new UserError(`${svc.name} refused to start linking: ${describeError(err)}`);
     }
-    if (!link?.regUrl || !link.linkCode) throw new UserError(`${svc.name} didn't return a link: ${JSON.stringify(link ?? null).slice(0, 300)}`);
-    this.pending.set(id, { linkCode: link.linkCode, linkDeviceId: link.linkDeviceId, regUrl: link.regUrl, at: Date.now() });
-    return { service: svc.name, regUrl: link.regUrl, linkCode: link.linkCode, showLinkCode: link.showLinkCode === true || link.showLinkCode === 'true' };
+    const regUrl = String(link?.regUrl ?? '');
+    const linkCode = String(link?.linkCode ?? '');
+    if (!regUrl || !linkCode) throw new UserError(`${svc.name} didn't return a link: ${JSON.stringify(link ?? null).slice(0, 300)}`);
+    const linkDeviceId = link?.linkDeviceId ? String(link.linkDeviceId) : undefined;
+    this.pending.set(id, { linkCode, linkDeviceId, regUrl, at: Date.now() });
+    return { service: svc.name, regUrl, linkCode, showLinkCode: String(link?.showLinkCode) === 'true' };
   }
 
   /** Step 2 of linking: after the user approved, exchange the link code for our own token. */
@@ -150,26 +226,22 @@ export class MusicServices {
     const p = this.pending.get(id);
     if (!p) throw new UserError('No link in progress. Start again.');
     const ctx = await this.context();
-    const client = await this.client(id);
-    let res: { authToken?: string; privateKey?: string; userInfo?: { nickname?: string } };
+    let res: Record<string, unknown>;
     try {
-      // Call directly (rather than GetDeviceAuthToken) so we can pass the service's own linkDeviceId,
-      // and so the library doesn't write the token into the speakers' settings.
-      res = await (client as unknown as { SoapRequestWithBody: (a: string, b: object) => Promise<typeof res> }).SoapRequestWithBody(
-        'getDeviceAuthToken',
-        { householdId: ctx.householdId, linkCode: p.linkCode, linkDeviceId: p.linkDeviceId ?? ctx.deviceId },
-      );
+      res = await this.call(id, 'getDeviceAuthToken', { householdId: ctx.householdId, linkCode: p.linkCode, linkDeviceId: p.linkDeviceId ?? ctx.deviceId });
     } catch (err) {
       const msg = describeError(err);
-      if (/NOT_LINKED_RETRY|retry/i.test(msg)) throw new UserError(`${svc.name} hasn't seen the approval yet. Finish approving on the web page, then try again.`);
+      if (/NOT_LINKED_RETRY/i.test(msg)) throw new UserError(`${svc.name} hasn't seen the approval yet. Finish approving on the web page, then try again.`);
       throw new UserError(`${svc.name} refused the link: ${msg}`);
     }
-    if (!res?.authToken) throw new UserError(`${svc.name} didn't return a token: ${JSON.stringify(res ?? null).slice(0, 300)}`);
-    saved[id] = { token: res.authToken, key: res.privateKey ?? '', linkedAt: new Date().toISOString(), nickname: res.userInfo?.nickname };
+    const token = res.authToken ? String(res.authToken) : '';
+    if (!token) throw new UserError(`${svc.name} didn't return a token: ${JSON.stringify(res).slice(0, 300)}`);
+    const nickname = (res.userInfo as Record<string, string> | undefined)?.nickname;
+    saved[id] = { token, key: String(res.privateKey ?? ''), linkedAt: new Date().toISOString(), nickname };
     persist();
     this.pending.delete(id);
     console.log(`[services] linked ${svc.name}`);
-    return { service: svc.name, nickname: res.userInfo?.nickname };
+    return { service: svc.name, nickname };
   }
 
   unlink(id: number): void {
@@ -179,14 +251,10 @@ export class MusicServices {
 
   /** Open a menu (container) of a service. `item` is 'root' for the top level. */
   async menu(id: number, item = 'root', index = 0, count = 50) {
-    const client = await this.client(id);
     try {
-      const res = await Promise.race([
-        client.GetMetadata({ id: item, index, count, recursive: false }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out after 10s')), 10_000)),
-      ]);
-      const entries = [...(res?.mediaCollection ?? []), ...(res?.mediaMetadata ?? [])] as unknown as Record<string, unknown>[];
-      return { total: Number(res?.total ?? entries.length), index: Number(res?.index ?? index), entries };
+      const res = await this.call(id, 'getMetadata', { id: item, index, count });
+      const entries = [...((res.mediaCollection as Record<string, unknown>[]) ?? []), ...((res.mediaMetadata as Record<string, unknown>[]) ?? [])];
+      return { total: Number(res.total ?? entries.length), index: Number(res.index ?? index), entries };
     } catch (err) {
       throw new UserError(describeError(err));
     }
