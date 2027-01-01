@@ -5,6 +5,7 @@
   import { api } from '../lib/api';
   import { app, attempt, groupById } from '../lib/store.svelte';
   import { VOLUME_POPUP_TIMEOUT } from '../lib/config';
+  import { useBackClose } from '../lib/backstack.svelte';
 
   const g = $derived(groupById(app.volumeFor));
   const isGroup = $derived((g?.members.length ?? 0) > 1);
@@ -16,6 +17,7 @@
     clearTimeout(timer);
     app.volumeFor = null;
   }
+  useBackClose(() => !!app.volumeFor, close);
   function poke() {
     resetKey++;
     clearTimeout(timer);

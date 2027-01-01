@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { app, selectedGroup } from '../lib/store.svelte';
+  import { dropBack, pushBack } from '../lib/backstack.svelte';
   import type { BrowseItem, BrowseResult } from '../lib/types';
 
   interface Entry {
@@ -77,8 +78,10 @@
     const req = app.openMusic;
     if (!req || !app.ready) return;
     app.openMusic = null;
+    dropBack(stack.length - 1);
     while (stack.length > 1) stack.pop();
     stack.push({ id: req.id, title: req.title, loading: false, scroll: 0 });
+    pushBack(onPhoneBack);
     void load(stack[stack.length - 1]);
   });
 
@@ -99,6 +102,7 @@
       else current.scroll = pos;
       const target = inSearch ? searchStack : stack;
       target.push({ id: item.id, title: item.title, item, loading: false, scroll: 0 });
+      pushBack(onPhoneBack);
       void load(target[target.length - 1]);
       if (sc) sc.scrollTop = 0;
     } else if (item.play) {
@@ -116,30 +120,56 @@
     requestAnimationFrame(() => sc && (sc.scrollTop = to));
   }
 
-  function back() {
+  /** Leave the current folder. `fromPhone` = triggered by the phone's Back button (history already rewound). */
+  function back(fromPhone = false) {
     if (drilling) {
       searchStack.pop();
+      if (!fromPhone) dropBack(1);
       restoreScroll(searchStack.length ? searchStack[searchStack.length - 1].scroll : searchScroll);
       return;
     }
     if (stack.length <= 1) return;
     stack.pop();
+    if (!fromPhone) dropBack(1);
     restoreScroll(stack[stack.length - 1].scroll);
+  }
+
+  /** The phone's Back button, for a folder step registered in open(). */
+  function onPhoneBack() {
+    if (app.tab !== 'music') {
+      // Back from another tab first returns to where you were in MUSIC.
+      app.tab = 'music';
+      pushBack(onPhoneBack);
+      return;
+    }
+    if (inSearch && !drilling) {
+      // Search results are showing over a browse folder: close the search first.
+      query = '';
+      onSearchInput();
+      pushBack(onPhoneBack);
+      return;
+    }
+    back(true);
   }
 
   /** Jump to a breadcrumb. While drilling from search, index -1 means "back to the results". */
   function goto(index: number) {
     if (drilling) {
+      dropBack(searchStack.length - (index + 1));
       while (searchStack.length > index + 1) searchStack.pop();
       restoreScroll(searchStack.length ? searchStack[searchStack.length - 1].scroll : searchScroll);
       return;
     }
+    dropBack(stack.length - (index + 1));
     while (stack.length > index + 1) stack.pop();
   }
 
   function onSearchInput() {
     clearTimeout(searchTimer);
-    searchStack = []; // a new search shows its results
+    if (searchStack.length) {
+      dropBack(searchStack.length);
+      searchStack = []; // a new search shows its results
+    }
     const q = query.trim();
     if (!q) {
       sections = [];
@@ -265,7 +295,7 @@
     <!-- BROWSE -->
     {#if drilling || stack.length > 1}
       <div class="nav">
-        <button class="back" onclick={back} aria-label="Back"><Icon name="back" size={22} /></button>
+        <button class="back" onclick={() => back()} aria-label="Back"><Icon name="back" size={22} /></button>
         <div class="crumbs ellipsis">
           {#if drilling}
             <button class="crumb" onclick={() => goto(-1)}>Search results</button>

@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
   import { api } from '../lib/api';
   import { app, attempt, groupById } from '../lib/store.svelte';
+  import { useBackClose } from '../lib/backstack.svelte';
 
   const g = $derived(groupById(app.linkFor));
   let checked = $state<string[]>([]);
@@ -25,6 +26,7 @@
   function close() {
     if (!busy) app.linkFor = null;
   }
+  useBackClose(() => !!app.linkFor, () => (app.linkFor = null));
   const unchanged = $derived(
     !!g && checked.length === g.members.length && g.members.every((m) => checked.includes(m.id)),
   );

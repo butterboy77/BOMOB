@@ -475,17 +475,33 @@ export async function spotifyBrowse(
   if (m) {
     const pid = m[1];
     type PItem = { track?: STrack | null; item?: STrack | null };
-    let page: Page<PItem>;
-    try {
-      page = await api<Page<PItem>>(`/playlists/${pid}/tracks`, { limit, offset: start, market: 'from_token' });
-    } catch (err) {
-      if (err instanceof SpotifyHttpError && err.status === 404) {
-        try {
-          page = await api<Page<PItem>>(`/playlists/${pid}/items`, { limit, offset: start, market: 'from_token' });
-        } catch {
-          throw new UserError('Spotify doesn’t let apps like this open that playlist (Spotify-made playlists are restricted). You can still play it with “Play options”.');
-        }
-      } else throw err;
+    // Spotify exposes a playlist's tracks in a few ways, and restricts some of them for personal
+    // developer apps (typically playlists you don't own). Try each before giving up.
+    const attempts: (() => Promise<Page<PItem>>)[] = [
+      () => api<Page<PItem>>(`/playlists/${pid}/tracks`, { limit, offset: start, market: 'from_token' }),
+      () => api<Page<PItem>>(`/playlists/${pid}/items`, { limit, offset: start, market: 'from_token' }),
+      async () => {
+        // The playlist object itself embeds the first page of tracks.
+        if (start > 0) throw new SpotifyHttpError(403, 'no paging via playlist object');
+        const pl = await api<{ tracks?: Page<PItem>; items?: Page<PItem> }>(`/playlists/${pid}`, { market: 'from_token' });
+        const embedded = pl.tracks ?? pl.items;
+        if (!embedded?.items) throw new SpotifyHttpError(403, 'no tracks in playlist object');
+        return embedded;
+      },
+    ];
+    let page: Page<PItem> | undefined;
+    for (const attempt of attempts) {
+      try {
+        page = await attempt();
+        break;
+      } catch (err) {
+        if (!(err instanceof SpotifyHttpError) || (err.status !== 403 && err.status !== 404)) throw err;
+      }
+    }
+    if (!page) {
+      throw new UserError(
+        'Spotify doesn’t let personal apps like BOMOB list the tracks of this playlist (usually ones you don’t own, or Spotify-made ones). You can still play it with “Play options” above.',
+      );
     }
     return result('Playlist', page.items.map((i) => trackItem(i.track ?? i.item, acct)), page.total);
   }

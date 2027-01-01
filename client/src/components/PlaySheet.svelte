@@ -5,6 +5,7 @@
   import { api } from '../lib/api';
   import { app, attempt, selectedGroup } from '../lib/store.svelte';
   import type { PlayAction } from '../lib/types';
+  import { useBackClose } from '../lib/backstack.svelte';
 
   const p = $derived(app.prompt);
   const g = $derived(selectedGroup());
@@ -28,6 +29,7 @@
   function close() {
     if (!busy) app.prompt = null;
   }
+  useBackClose(() => !!app.prompt, () => (app.prompt = null));
 
   async function choose(action: PlayAction) {
     if (!p || !g || busy) return;
