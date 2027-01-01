@@ -105,6 +105,8 @@
 <style>
   .rooms {
     padding: 12px 14px 28px;
+    /* Room bars adapt to the space they get (phone screen or tablet side column). */
+    container-type: inline-size;
   }
   .tip {
     margin: 2px 4px 12px;
@@ -250,12 +252,15 @@
     height: 100%;
     background: linear-gradient(90deg, var(--spec-5), var(--accent));
   }
-  @media (max-width: 360px) {
+  @container (max-width: 360px) {
     .vbar {
       display: none;
     }
     .ctl.vol {
       min-width: 70px;
+    }
+    .controls {
+      gap: 5px;
     }
   }
 </style>

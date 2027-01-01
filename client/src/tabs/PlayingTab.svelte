@@ -4,7 +4,7 @@
   import { api } from '../lib/api';
   import { isPlaying, skip, sourceLabel, togglePlay } from '../lib/actions';
   import { fmtTime } from '../lib/format';
-  import { app, attempt, clock, livePosition, selectedGroup } from '../lib/store.svelte';
+  import { app, attempt, clock, livePosition, selectedGroup, setQueuePane } from '../lib/store.svelte';
   import { pushBack } from '../lib/backstack.svelte';
 
   type Search = { query: string; filter: 'songs' | 'artists' | 'albums' };
@@ -182,9 +182,22 @@
       {/if}
 
       <div class="controls">
-        <button class="side" aria-label="Open queue" onclick={() => (app.tab = 'queue')}>
-          <Icon name="queue" size={24} />
-        </button>
+        {#if app.wide && app.roomy}
+          <!-- Tablet: show/hide the queue as a column beside PLAYING -->
+          <button
+            class="side"
+            class:on={app.showQueuePane}
+            aria-pressed={app.showQueuePane}
+            aria-label={app.showQueuePane ? 'Hide queue' : 'Show queue'}
+            onclick={() => setQueuePane(!app.showQueuePane)}
+          >
+            <Icon name="queue" size={24} />
+          </button>
+        {:else}
+          <button class="side" aria-label="Open queue" onclick={() => (app.tab = 'queue')}>
+            <Icon name="queue" size={24} />
+          </button>
+        {/if}
         <button class="skip" aria-label="Previous track" disabled={!g.canSkip} onclick={() => skip(g, 'previous')}>
           <Icon name="prev" size={34} />
         </button>
@@ -505,6 +518,43 @@
     height: 54px;
     border: 1.5px solid var(--border);
     color: var(--text-dim);
+  }
+  .side.on {
+    color: #fff;
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  /* Plenty of width (tablet landscape): artwork on the left, everything else beside it. */
+  @container (min-width: 700px) {
+    .stage {
+      max-width: 1100px;
+      height: 100%;
+      display: grid;
+      grid-template-columns: auto minmax(300px, 1fr);
+      column-gap: 40px;
+      align-content: center;
+      align-items: center;
+    }
+    .stage > :global(*) {
+      grid-column: 2;
+    }
+    .artwrap {
+      grid-column: 1;
+      grid-row: 1 / span 6;
+      width: min(calc(50cqw - 40px), calc(100cqh - 24px));
+      margin: 0;
+    }
+    .meta {
+      margin-top: 0;
+      text-align: left;
+    }
+    .title {
+      text-align: left;
+    }
+    .controls {
+      margin-top: 16px;
+    }
   }
   .side.vol {
     display: flex;

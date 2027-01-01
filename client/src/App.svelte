@@ -33,18 +33,29 @@
     }
   });
   const playing = $derived(isPlaying(selectedGroup()));
+  const queuePane = $derived(app.wide && app.roomy && app.showQueuePane && app.tab === 'playing');
 </script>
 
 <Background {playing} />
 
-<div class="shell">
+<div class="shell" class:wide={app.wide}>
   <Header />
-  <main>
-    <section class="tab" class:active={app.tab === 'rooms'} aria-hidden={app.tab !== 'rooms'}><RoomsTab /></section>
-    <section class="tab" class:active={app.tab === 'music'} aria-hidden={app.tab !== 'music'}><MusicTab active={app.tab === 'music'} /></section>
-    <section class="tab" class:active={app.tab === 'queue'} aria-hidden={app.tab !== 'queue'}><QueueTab active={app.tab === 'queue'} /></section>
-    <section class="tab" class:active={app.tab === 'playing'} aria-hidden={app.tab !== 'playing'}><PlayingTab /></section>
-  </main>
+  <div class="body">
+    {#if app.wide}
+      <aside class="pane rooms-pane" aria-label="Rooms"><RoomsTab /></aside>
+    {/if}
+    <main>
+      {#if !app.wide}
+        <section class="tab" class:active={app.tab === 'rooms'} aria-hidden={app.tab !== 'rooms'}><RoomsTab /></section>
+      {/if}
+      <section class="tab" class:active={app.tab === 'music'} aria-hidden={app.tab !== 'music'}><MusicTab active={app.tab === 'music'} /></section>
+      <section class="tab" class:active={app.tab === 'queue'} aria-hidden={app.tab !== 'queue'}><QueueTab active={app.tab === 'queue'} /></section>
+      <section class="tab" class:active={app.tab === 'playing'} aria-hidden={app.tab !== 'playing'}><PlayingTab /></section>
+    </main>
+    {#if queuePane}
+      <aside class="pane queue-pane" aria-label="Queue"><QueueTab active={true} /></aside>
+    {/if}
+  </div>
   <TabBar />
 </div>
 
@@ -65,10 +76,42 @@
     max-width: 760px;
     margin: 0 auto;
   }
+  .shell.wide {
+    max-width: none;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
   main {
     position: relative;
     flex: 1;
+    min-width: 0;
     min-height: 0;
+  }
+  .pane {
+    position: relative;
+    flex: none;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    background: rgba(5, 5, 7, 0.45);
+  }
+  .rooms-pane {
+    width: clamp(330px, 30vw, 400px);
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .queue-pane {
+    width: clamp(320px, 28vw, 400px);
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    animation: pane-in 0.22s ease-out;
+  }
+  @keyframes pane-in {
+    from {
+      opacity: 0;
+      transform: translateX(12px);
+    }
   }
   .tab {
     position: absolute;

@@ -36,6 +36,12 @@ You open it on your phone, add it to your home screen, and it works like an app.
 - Tap the title to slide up a details panel (album, artist, year, genre, track number, source…), with a clear **CLOSE PANEL** button.
 - Previous / Play-Pause / Next, a queue shortcut, and the up-next track.
 
+**Tablets** (held sideways)
+- ROOMS stays on screen as a column on the left; the tab bar shows MUSIC / QUEUE / PLAYING.
+- On PLAYING, the queue button shows or hides the queue as a right-hand column (remembered per device);
+  with the queue hidden, the artwork and controls sit side by side.
+- In portrait, tablets use the phone layout.
+
 **Volume pop-up** (from ROOMS or PLAYING)
 - A group slider plus a slider for each room. A single room shows only its own slider.
 - A tap never jumps the volume. The **−/+** ends step by 2 (hold to repeat), tapping the track steps by 2 towards your tap, and dragging moves relative to where your finger started.

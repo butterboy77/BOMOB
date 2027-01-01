@@ -9,10 +9,12 @@
     { id: 'queue', label: 'Queue', icon: 'queue' },
     { id: 'playing', label: 'Playing', icon: 'playing' },
   ];
+  // On a tablet held sideways ROOMS is always on screen, so it needs no tab.
+  const tabs = $derived(app.wide ? TABS.filter((t) => t.id !== 'rooms') : TABS);
 </script>
 
-<nav aria-label="Sections">
-  {#each TABS as t (t.id)}
+<nav aria-label="Sections" style:--n={tabs.length}>
+  {#each tabs as t (t.id)}
     <button class:active={app.tab === t.id} aria-current={app.tab === t.id ? 'page' : undefined} onclick={() => (app.tab = t.id)}>
       <span class="bar"></span>
       <Icon name={t.icon} size={24} stroke={app.tab === t.id ? 2.3 : 1.8} />
@@ -26,7 +28,7 @@
     position: relative;
     z-index: 5;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(var(--n, 4), 1fr);
     height: calc(var(--tabbar-h) + var(--safe-bottom));
     padding-bottom: var(--safe-bottom);
     background: rgba(8, 8, 11, 0.94);

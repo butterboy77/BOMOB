@@ -30,7 +30,32 @@ export const app = $state({
   openMusic: null as { id: string; title: string } | null,
   /** A search to run on the MUSIC tab (e.g. tapping the artist in the PLAYING info panel). */
   musicSearch: null as { query: string; filter: 'all' | 'songs' | 'artists' | 'albums' | 'playlists' } | null,
+  /** Tablet held sideways: ROOMS becomes a permanent left column. */
+  wide: false,
+  /** …and wide enough for the queue as a right-hand column beside PLAYING. */
+  roomy: false,
+  /** The user's choice for that queue column (remembered per device). */
+  showQueuePane: typeof localStorage === 'undefined' || localStorage.getItem('bomob.queuePane') !== '0',
 });
+
+export function setQueuePane(on: boolean): void {
+  app.showQueuePane = on;
+  localStorage.setItem('bomob.queuePane', on ? '1' : '0');
+}
+
+// Layout: a tablet-sized screen in landscape (the min-height keeps big phones held sideways out).
+if (typeof window !== 'undefined' && window.matchMedia) {
+  const wideQ = window.matchMedia('(orientation: landscape) and (min-width: 900px) and (min-height: 600px)');
+  const roomyQ = window.matchMedia('(orientation: landscape) and (min-width: 1100px) and (min-height: 600px)');
+  const update = () => {
+    app.wide = wideQ.matches;
+    app.roomy = roomyQ.matches;
+    if (app.wide && app.tab === 'rooms') app.tab = 'playing'; // ROOMS is always visible there
+  };
+  wideQ.addEventListener('change', update);
+  roomyQ.addEventListener('change', update);
+  update();
+}
 
 /** A ticking clock for progress bars. */
 export const clock = $state({ now: Date.now() });
