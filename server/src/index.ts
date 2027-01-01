@@ -243,6 +243,10 @@ const send = (ws: WebSocket, msg: unknown) => {
 wss.on('connection', (ws) => {
   send(ws, { type: 'state', data: sonos.snapshot() });
   ws.on('error', () => undefined);
+  // App-level heartbeat (browsers can't see protocol-level pings).
+  ws.on('message', (data) => {
+    if (data.toString() === 'ping') send(ws, { type: 'pong' });
+  });
 });
 
 let lastPayload = '';

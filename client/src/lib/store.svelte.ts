@@ -112,6 +112,42 @@ function applySnapshot(s: Snapshot): void {
 let ws: WebSocket | null = null;
 let retry = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+let lastMessage = 0;
+let hiddenAt = 0;
+
+const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+
+function setConnected(on: boolean): void {
+  clearTimeout(offlineTimer);
+  if (on) app.connected = true;
+  // Don't flash "Offline" for brief blips; only show it if reconnecting takes a while.
+  else offlineTimer = setTimeout(() => (app.connected = false), 4000);
+}
+
+/** Throw away the current socket (which may be a silently-dead "zombie") and connect afresh. */
+function reconnectNow(): void {
+  retry = 0;
+  const old = ws;
+  ws = null;
+  if (old) {
+    old.onopen = old.onmessage = old.onclose = old.onerror = null;
+    try {
+      old.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  connect();
+}
+
+/** Pull a fresh snapshot over plain HTTP, so the screen is current even before the socket is back. */
+function refreshState(): void {
+  fetch('/api/state')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((s) => s && applySnapshot(s))
+    .catch(() => undefined);
+}
 
 export function connect(): void {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
@@ -119,11 +155,18 @@ export function connect(): void {
   const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
   const sock = new WebSocket(url);
   ws = sock;
+  // Connection attempts made right after a phone wakes up can hang; give up quickly and retry.
+  const openTimeout = setTimeout(() => {
+    if (ws === sock && sock.readyState === WebSocket.CONNECTING) sock.close();
+  }, 5000);
   sock.onopen = () => {
+    clearTimeout(openTimeout);
     retry = 0;
-    app.connected = true;
+    lastMessage = Date.now();
+    setConnected(true);
   };
   sock.onmessage = (ev) => {
+    lastMessage = Date.now();
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'state') applySnapshot(msg.data);
@@ -132,21 +175,50 @@ export function connect(): void {
     }
   };
   sock.onclose = () => {
+    clearTimeout(openTimeout);
     if (ws !== sock) return;
-    app.connected = false;
     ws = null;
-    retry = Math.min(retry + 1, 6);
-    retryTimer = setTimeout(connect, 500 * 2 ** (retry - 1));
+    setConnected(false);
+    retry = Math.min(retry + 1, 5);
+    // Retry quickly while someone is looking at the app; lazily in the background.
+    const delay = visible() ? Math.min(3000, 250 * 2 ** (retry - 1)) : 15000;
+    retryTimer = setTimeout(connect, delay);
   };
   sock.onerror = () => sock.close();
 }
 
-// Phones suspend sockets in the background; reconnect immediately when we come back.
 if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      retry = 0;
+  // Heartbeat: the bridge answers "ping" with "pong". If nothing has arrived for a while, the
+  // socket is dead even if the browser still claims it's open, so replace it.
+  setInterval(() => {
+    if (!visible()) return;
+    if (ws?.readyState === WebSocket.OPEN) {
+      if (Date.now() - lastMessage > 16000) reconnectNow();
+      else ws.send('ping');
+    } else if (!ws) {
       connect();
     }
+  }, 10000);
+
+  // Phones freeze sockets in the background. Coming back: refresh immediately and start a fresh
+  // connection rather than trusting the old one.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      return;
+    }
+    refreshState();
+    if (Date.now() - hiddenAt > 2000 || ws?.readyState !== WebSocket.OPEN) reconnectNow();
+    else ws.send('ping');
+  });
+  window.addEventListener('pageshow', (e) => {
+    if ((e as PageTransitionEvent).persisted) {
+      refreshState();
+      reconnectNow();
+    }
+  });
+  window.addEventListener('online', () => {
+    refreshState();
+    reconnectNow();
   });
 }
