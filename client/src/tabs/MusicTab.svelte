@@ -18,7 +18,11 @@
   let { active }: { active: boolean } = $props();
 
   let stack = $state<Entry[]>([{ id: 'root', title: 'Music', loading: false, scroll: 0 }]);
-  const current = $derived(stack[stack.length - 1]);
+  /** Folders opened from search results (kept separate so Back returns to the results). */
+  let searchStack = $state<Entry[]>([]);
+  let searchScroll = 0;
+  type Filter = 'all' | 'songs' | 'artists' | 'albums' | 'playlists';
+  let filter = $state<Filter>('all');
   const g = $derived(selectedGroup());
 
   let query = $state('');
@@ -29,6 +33,24 @@
   let searchSeq = 0;
 
   let root: HTMLDivElement;
+
+  const inSearch = $derived(query.trim().length > 0);
+  const drilling = $derived(inSearch && searchStack.length > 0);
+  /** The trail of folders currently on screen. */
+  const trail = $derived(drilling ? searchStack : stack);
+  const current = $derived(trail[trail.length - 1]);
+
+  const FILTERS: { id: Filter; label: string; match?: RegExp }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'songs', label: 'Songs', match: /Songs$/ },
+    { id: 'artists', label: 'Artists', match: /Artists$/ },
+    { id: 'albums', label: 'Albums', match: /Albums$/ },
+    { id: 'playlists', label: 'Playlists', match: /Playlists$/ },
+  ];
+  const shownSections = $derived.by(() => {
+    const f = FILTERS.find((x) => x.id === filter);
+    return f?.match ? sections.filter((sec) => f.match!.test(sec.title)) : sections;
+  });
 
   async function load(entry: Entry, more = false) {
     entry.loading = true;
@@ -72,10 +94,12 @@
   function open(item: BrowseItem) {
     if (item.browsable) {
       const sc = scroller();
-      current.scroll = sc?.scrollTop ?? 0;
-      const entry: Entry = { id: item.id, title: item.title, item, loading: false, scroll: 0 };
-      stack.push(entry);
-      void load(stack[stack.length - 1]);
+      const pos = sc?.scrollTop ?? 0;
+      if (inSearch && !drilling) searchScroll = pos;
+      else current.scroll = pos;
+      const target = inSearch ? searchStack : stack;
+      target.push({ id: item.id, title: item.title, item, loading: false, scroll: 0 });
+      void load(target[target.length - 1]);
       if (sc) sc.scrollTop = 0;
     } else if (item.play) {
       prompt(item);
@@ -87,20 +111,35 @@
     app.prompt = { title: item.title, subtitle: item.subtitle, art: item.art, play: item.play };
   }
 
-  function back() {
-    if (stack.length <= 1) return;
-    stack.pop();
+  function restoreScroll(to: number) {
     const sc = scroller();
-    const to = stack[stack.length - 1].scroll;
     requestAnimationFrame(() => sc && (sc.scrollTop = to));
   }
 
+  function back() {
+    if (drilling) {
+      searchStack.pop();
+      restoreScroll(searchStack.length ? searchStack[searchStack.length - 1].scroll : searchScroll);
+      return;
+    }
+    if (stack.length <= 1) return;
+    stack.pop();
+    restoreScroll(stack[stack.length - 1].scroll);
+  }
+
+  /** Jump to a breadcrumb. While drilling from search, index -1 means "back to the results". */
   function goto(index: number) {
+    if (drilling) {
+      while (searchStack.length > index + 1) searchStack.pop();
+      restoreScroll(searchStack.length ? searchStack[searchStack.length - 1].scroll : searchScroll);
+      return;
+    }
     while (stack.length > index + 1) stack.pop();
   }
 
   function onSearchInput() {
     clearTimeout(searchTimer);
+    searchStack = []; // a new search shows its results
     const q = query.trim();
     if (!q) {
       sections = [];
@@ -189,6 +228,13 @@
         <button class="clear" aria-label="Clear search" onclick={clearSearch}><Icon name="close" size={18} /></button>
       {/if}
     </div>
+    {#if inSearch && !drilling}
+      <div class="filters" role="tablist" aria-label="Filter results">
+        {#each FILTERS as f (f.id)}
+          <button class="chip" class:on={filter === f.id} role="tab" aria-selected={filter === f.id} onclick={() => (filter = f.id)}>{f.label}</button>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   {#if !g}
@@ -197,7 +243,7 @@
     </button>
   {/if}
 
-  {#if query.trim()}
+  {#if inSearch && !drilling}
     <!-- SEARCH RESULTS -->
     {#if searching && sections.length === 0}
       <div class="empty">Searching…</div>
@@ -205,8 +251,10 @@
       <div class="empty">{searchError}</div>
     {:else if sections.length === 0}
       <div class="empty"><h3>No matches</h3><p>Nothing in your favorites, playlists or library matches “{query}”.</p></div>
+    {:else if shownSections.length === 0}
+      <div class="empty">No {filter} match “{query}”.</div>
     {:else}
-      {#each sections as sec (sec.title)}
+      {#each shownSections as sec (sec.title)}
         <h4 class="section">{sec.title}</h4>
         <div class="list">
           {#each sec.items as item (item.id)}{@render row(item)}{/each}
@@ -215,13 +263,16 @@
     {/if}
   {:else}
     <!-- BROWSE -->
-    {#if stack.length > 1}
+    {#if drilling || stack.length > 1}
       <div class="nav">
         <button class="back" onclick={back} aria-label="Back"><Icon name="back" size={22} /></button>
         <div class="crumbs ellipsis">
-          {#each stack as s, i}
-            {#if i > 0}<span class="sep">/</span>{/if}
-            {#if i < stack.length - 1}
+          {#if drilling}
+            <button class="crumb" onclick={() => goto(-1)}>Search results</button>
+          {/if}
+          {#each trail as s, i}
+            {#if i > 0 || drilling}<span class="sep">/</span>{/if}
+            {#if i < trail.length - 1}
               <button class="crumb" onclick={() => goto(i)}>{s.title}</button>
             {:else}
               <span class="crumb cur">{s.title}</span>
@@ -243,7 +294,7 @@
           </button>
         </div>
       </div>
-    {:else if stack.length > 1}
+    {:else if drilling || stack.length > 1}
       <h2 class="title">{current.title}</h2>
     {/if}
 
@@ -331,6 +382,31 @@
     display: grid;
     place-items: center;
     border-radius: 50%;
+  }
+  .filters {
+    display: flex;
+    gap: 6px;
+    margin-top: 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .filters::-webkit-scrollbar {
+    display: none;
+  }
+  .chip {
+    flex: 1 0 auto;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1.5px solid var(--border-strong);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-dim);
+  }
+  .chip.on {
+    background: #fff;
+    border-color: #fff;
+    color: #000;
   }
   .notice {
     display: flex;
