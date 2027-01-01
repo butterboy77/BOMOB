@@ -10,6 +10,13 @@ You open it on your phone, add it to your home screen, and it works like an app.
 > BOMOB is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Sonos, Inc.
 > Sonos is a trademark of Sonos, Inc.
 
+<table>
+  <tr>
+    <td align="center" valign="top"><img src="docs/screenshots/phone-playing.png" alt="BOMOB on a phone: the PLAYING tab with large artwork, track details, controls and up next" width="260"><br><sub>Phone: PLAYING</sub></td>
+    <td align="center" valign="top"><img src="docs/screenshots/tablet-landscape.png" alt="BOMOB on a tablet in landscape: rooms on the left, now playing in the middle, the queue on the right" width="560"><br><sub>Tablet (landscape): rooms, now playing and the queue side by side</sub></td>
+  </tr>
+</table>
+
 ## Features (phase 1)
 
 **ROOMS**
