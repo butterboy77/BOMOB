@@ -1,0 +1,228 @@
+import express, { NextFunction, Request, Response } from 'express';
+import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Readable } from 'node:stream';
+import { WebSocketServer, WebSocket } from 'ws';
+import { SonosSystem, PlayAction, PlayRef, Repeat, UserError } from './sonos.js';
+import { loadSettings } from './store.js';
+
+const PORT = Number(process.env.PORT ?? 8787);
+const here = dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = resolve(process.env.PUBLIC_DIR ?? join(here, '..', 'public'));
+
+loadSettings();
+const sonos = new SonosSystem();
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
+  fn(req, res)
+    .then((out) => {
+      if (!res.headersSent) res.json(out ?? { ok: true });
+    })
+    .catch(next);
+};
+
+const str = (v: unknown, name: string): string => {
+  if (typeof v !== 'string' || !v) throw new HttpError(400, `Missing ${name}`);
+  return v;
+};
+const num = (v: unknown, name: string): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new HttpError(400, `Invalid ${name}`);
+  return n;
+};
+const optBool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
+const optNum = (v: unknown): number | undefined => (v == null ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined);
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+// ------------------------------------------------------------------ API
+
+app.get('/api/state', wrap(async () => sonos.snapshot()));
+
+app.get(
+  '/api/browse',
+  wrap(async (req) => sonos.browse(String(req.query.id ?? 'root'), Number(req.query.start ?? 0) || 0, Number(req.query.count ?? 100) || 100)),
+);
+
+app.get('/api/search', wrap(async (req) => ({ sections: await sonos.search(String(req.query.q ?? '')) })));
+
+app.get('/api/groups/:id/queue', wrap(async (req) => sonos.getQueue(String(req.params.id))));
+
+app.post(
+  '/api/groups/:id/transport',
+  wrap(async (req) => {
+    const action = str(req.body?.action, 'action');
+    if (!['play', 'pause', 'toggle', 'next', 'previous'].includes(action)) throw new HttpError(400, 'Invalid action');
+    await sonos.transport(String(req.params.id), action as 'play');
+  }),
+);
+
+app.post('/api/groups/:id/seek', wrap(async (req) => sonos.seek(String(req.params.id), num(req.body?.position, 'position'))));
+
+app.post(
+  '/api/groups/:id/playmode',
+  wrap(async (req) => {
+    const repeat = req.body?.repeat as Repeat | undefined;
+    if (repeat != null && !['none', 'all', 'one'].includes(repeat)) throw new HttpError(400, 'Invalid repeat');
+    await sonos.setPlayMode(String(req.params.id), { shuffle: optBool(req.body?.shuffle), repeat });
+  }),
+);
+
+app.post(
+  '/api/groups/:id/volume',
+  wrap(async (req) => sonos.setGroupVolume(String(req.params.id), { volume: optNum(req.body?.volume), muted: optBool(req.body?.muted) })),
+);
+
+app.post(
+  '/api/rooms/:id/volume',
+  wrap(async (req) => sonos.setRoomVolume(String(req.params.id), { volume: optNum(req.body?.volume), muted: optBool(req.body?.muted) })),
+);
+
+app.post(
+  '/api/groups/:id/members',
+  wrap(async (req) => {
+    const members = req.body?.members;
+    if (!Array.isArray(members)) throw new HttpError(400, 'members must be an array');
+    await sonos.setGroupMembers(String(req.params.id), members.map(String));
+  }),
+);
+
+app.post(
+  '/api/groups/:id/play',
+  wrap(async (req) => {
+    const item = req.body?.item as PlayRef | undefined;
+    const action = str(req.body?.action, 'action') as PlayAction;
+    if (!item || typeof item.uri !== 'string' || typeof item.meta !== 'string') throw new HttpError(400, 'Invalid item');
+    if (!['now', 'next', 'replace', 'end'].includes(action)) throw new HttpError(400, 'Invalid action');
+    await sonos.playItem(String(req.params.id), { uri: item.uri, meta: item.meta, stream: !!item.stream, title: String(item.title ?? '') }, action);
+  }),
+);
+
+app.post('/api/groups/:id/queue/play', wrap(async (req) => sonos.playQueuePosition(String(req.params.id), num(req.body?.position, 'position'))));
+app.post(
+  '/api/groups/:id/queue/move',
+  wrap(async (req) => sonos.moveQueueItem(String(req.params.id), num(req.body?.from, 'from'), num(req.body?.to, 'to'))),
+);
+app.post(
+  '/api/groups/:id/queue/remove',
+  wrap(async (req) => {
+    const positions = req.body?.positions;
+    if (!Array.isArray(positions)) throw new HttpError(400, 'positions must be an array');
+    await sonos.removeQueueItems(String(req.params.id), positions.map((p: unknown) => num(p, 'position')));
+  }),
+);
+app.post('/api/groups/:id/queue/clear', wrap(async (req) => sonos.clearQueue(String(req.params.id))));
+
+app.post(
+  '/api/order',
+  wrap(async (req) => {
+    const ids = req.body?.groupIds;
+    if (!Array.isArray(ids)) throw new HttpError(400, 'groupIds must be an array');
+    await sonos.setGroupOrder(ids.map(String));
+  }),
+);
+
+/** Album art proxy: speakers serve art over plain HTTP, which an HTTPS PWA can't load directly. */
+app.get('/api/art', async (req, res) => {
+  let target: URL;
+  try {
+    target = new URL(String(req.query.u ?? ''));
+  } catch {
+    res.status(400).end();
+    return;
+  }
+  if (!sonos.isProxyableArt(target)) {
+    res.status(403).end();
+    return;
+  }
+  try {
+    const upstream = await fetch(target, { signal: AbortSignal.timeout(8000) });
+    const type = upstream.headers.get('content-type') ?? '';
+    if (!upstream.ok || !upstream.body || !type.startsWith('image/')) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', type);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream).pipe(res);
+  } catch {
+    if (!res.headersSent) res.status(504).end();
+  }
+});
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+// ------------------------------------------------------------------ static PWA
+
+if (existsSync(PUBLIC_DIR)) {
+  app.use(
+    express.static(PUBLIC_DIR, {
+      setHeaders(res, path) {
+        // Never cache the service worker / entry point, so updates roll out promptly.
+        if (path.endsWith('sw.js') || path.endsWith('index.html') || path.endsWith('.webmanifest')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        } else if (path.includes(`${join('assets', '')}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }),
+  );
+  app.get(/^\/(?!api\/|ws$).*/, (_req, res) => res.sendFile(join(PUBLIC_DIR, 'index.html')));
+}
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const status = err instanceof HttpError ? err.status : err instanceof UserError ? 400 : 502;
+  const message = err instanceof Error ? err.message : String(err);
+  if (status >= 500) console.warn('[api]', message);
+  res.status(status).json({ error: message });
+});
+
+// ------------------------------------------------------------------ websocket push
+
+const server = createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+const send = (ws: WebSocket, msg: unknown) => {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+};
+
+wss.on('connection', (ws) => {
+  send(ws, { type: 'state', data: sonos.snapshot() });
+  ws.on('error', () => undefined);
+});
+
+let lastPayload = '';
+sonos.on('state', (data) => {
+  const payload = JSON.stringify({ type: 'state', data });
+  if (payload === lastPayload) return;
+  lastPayload = payload;
+  for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+});
+
+// Keep connections alive through reverse proxies (which often drop idle websockets after 60s).
+setInterval(() => {
+  for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) ws.ping();
+}, 25_000);
+
+server.listen(PORT, () => {
+  console.log(`[bomob] listening on http://0.0.0.0:${PORT}`);
+  void sonos.start();
+});
+
+const shutdown = () => {
+  sonos.stop();
+  server.close();
+  process.exit(0);
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

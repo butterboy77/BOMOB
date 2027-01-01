@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dev-dist/
+data/
+server/public/
+*.log
+.env
+.DS_Store

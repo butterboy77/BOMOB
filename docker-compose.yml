@@ -1,0 +1,21 @@
+services:
+  bomob:
+    build: .
+    image: bomob:latest
+    container_name: bomob
+    restart: unless-stopped
+    # Host networking is required: Sonos discovery (SSDP multicast) and speaker
+    # event callbacks don't work through Docker's default bridge network.
+    network_mode: host
+    environment:
+      - PORT=8787
+      # Optional: skip discovery by pointing at any one speaker (comma-separate several).
+      # - SONOS_HOST=192.168.1.50
+      # Optional: the server's LAN IP, if speakers can't reach the event listener
+      # (only needed when the server has several network interfaces).
+      # - SONOS_LISTENER_HOST=192.168.1.10
+    volumes:
+      - bomob-data:/data   # saved room order
+
+volumes:
+  bomob-data:

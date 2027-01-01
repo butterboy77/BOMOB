@@ -1,0 +1,30 @@
+{
+  "name": "bomob-server",
+  "version": "0.1.0",
+  "description": "BOMOB bridge: local Sonos control API + PWA host",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "dev:mock": "cross-env SONOS_HOST=127.0.0.1 SONOS_DISABLE_EVENTS=1 tsx watch src/index.ts",
+    "mock": "tsx dev/mock-speaker.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@svrooij/sonos": "^2.7.0",
+    "express": "^5.3.0",
+    "fast-xml-parser": "^5.12.2",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "cross-env": "^10.1.0",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2"
+  },
+  "private": true
+}

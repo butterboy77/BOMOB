@@ -1,0 +1,471 @@
+<script lang="ts">
+  import Art from '../components/Art.svelte';
+  import Icon from '../components/Icon.svelte';
+  import { api } from '../lib/api';
+  import { app, selectedGroup } from '../lib/store.svelte';
+  import type { BrowseItem, BrowseResult } from '../lib/types';
+
+  interface Entry {
+    id: string;
+    title: string;
+    item?: BrowseItem;
+    result?: BrowseResult;
+    loading: boolean;
+    error?: string;
+    scroll: number;
+  }
+
+  let { active }: { active: boolean } = $props();
+
+  let stack = $state<Entry[]>([{ id: 'root', title: 'Music', loading: false, scroll: 0 }]);
+  const current = $derived(stack[stack.length - 1]);
+  const g = $derived(selectedGroup());
+
+  let query = $state('');
+  let searching = $state(false);
+  let searchError = $state('');
+  let sections = $state<{ title: string; items: BrowseItem[] }[]>([]);
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchSeq = 0;
+
+  let root: HTMLDivElement;
+
+  async function load(entry: Entry, more = false) {
+    entry.loading = true;
+    entry.error = undefined;
+    try {
+      const start = more && entry.result ? entry.result.items.length : 0;
+      const res = await api.browse(entry.id, start);
+      if (more && entry.result) entry.result.items.push(...res.items);
+      else entry.result = res;
+    } catch (err) {
+      entry.error = (err as Error).message;
+    } finally {
+      entry.loading = false;
+    }
+  }
+
+  // Load the root the first time the tab is shown (and retry once connected).
+  $effect(() => {
+    if (active && app.ready && !current.result && !current.loading && !current.error) void load(current);
+  });
+
+  function scroller(): HTMLElement | null {
+    return root?.closest('.tab') as HTMLElement | null;
+  }
+
+  function open(item: BrowseItem) {
+    if (item.browsable) {
+      const sc = scroller();
+      current.scroll = sc?.scrollTop ?? 0;
+      const entry: Entry = { id: item.id, title: item.title, item, loading: false, scroll: 0 };
+      stack.push(entry);
+      void load(stack[stack.length - 1]);
+      if (sc) sc.scrollTop = 0;
+    } else if (item.play) {
+      prompt(item);
+    }
+  }
+
+  function prompt(item: BrowseItem) {
+    if (!item.play) return;
+    app.prompt = { title: item.title, subtitle: item.subtitle, art: item.art, play: item.play };
+  }
+
+  function back() {
+    if (stack.length <= 1) return;
+    stack.pop();
+    const sc = scroller();
+    const to = stack[stack.length - 1].scroll;
+    requestAnimationFrame(() => sc && (sc.scrollTop = to));
+  }
+
+  function goto(index: number) {
+    while (stack.length > index + 1) stack.pop();
+  }
+
+  function onSearchInput() {
+    clearTimeout(searchTimer);
+    const q = query.trim();
+    if (!q) {
+      sections = [];
+      searching = false;
+      return;
+    }
+    searching = true;
+    searchTimer = setTimeout(async () => {
+      const seq = ++searchSeq;
+      try {
+        const res = await api.search(q);
+        if (seq !== searchSeq) return;
+        sections = res.sections;
+        searchError = '';
+      } catch (err) {
+        if (seq === searchSeq) searchError = (err as Error).message;
+      } finally {
+        if (seq === searchSeq) searching = false;
+      }
+    }, 350);
+  }
+
+  function clearSearch() {
+    query = '';
+    onSearchInput();
+  }
+
+  // Infinite scrolling for long lists (e.g. all songs).
+  function sentinel(node: HTMLElement) {
+    const io = new IntersectionObserver((entries) => {
+      const e = current;
+      if (entries[0]?.isIntersecting && e.result && !e.loading && e.result.items.length < e.result.total) void load(e, true);
+    }, { rootMargin: '400px' });
+    io.observe(node);
+    return { destroy: () => io.disconnect() };
+  }
+
+  const KIND_ICON: Record<string, string> = {
+    folder: 'folder',
+    artist: 'artist',
+    album: 'album',
+    playlist: 'playlist',
+    genre: 'folder',
+    track: 'music',
+    favorite: 'star',
+    station: 'radio',
+  };
+</script>
+
+{#snippet row(item: BrowseItem)}
+  <div class="row" role="button" tabindex="0" onclick={() => open(item)} onkeydown={(e) => e.key === 'Enter' && open(item)}>
+    {#if item.art || !['folder', 'genre'].includes(item.kind)}
+      <Art src={item.art} size={52} radius={item.kind === 'artist' ? 26 : 8} icon={KIND_ICON[item.kind]} />
+    {:else}
+      <div class="folder-ic"><Icon name={KIND_ICON[item.kind]} size={24} stroke={1.7} /></div>
+    {/if}
+    <div class="txt">
+      <div class="t clamp2">{item.title}</div>
+      {#if item.subtitle}<div class="s ellipsis">{item.subtitle}</div>{/if}
+    </div>
+    {#if item.play}
+      <button class="opts" aria-label="Play options for {item.title}" onclick={(e) => (e.stopPropagation(), prompt(item))}>
+        <Icon name="play" size={16} />
+      </button>
+    {/if}
+    {#if item.browsable}
+      <span class="chev"><Icon name="right" size={20} /></span>
+    {/if}
+  </div>
+{/snippet}
+
+<div class="music" bind:this={root}>
+  <div class="searchbar">
+    <div class="field">
+      <Icon name="search" size={20} />
+      <input
+        type="search"
+        placeholder="Search favorites, playlists & library"
+        bind:value={query}
+        oninput={onSearchInput}
+        enterkeyhint="search"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      {#if query}
+        <button class="clear" aria-label="Clear search" onclick={clearSearch}><Icon name="close" size={18} /></button>
+      {/if}
+    </div>
+  </div>
+
+  {#if !g}
+    <button class="notice" onclick={() => (app.tab = 'rooms')}>
+      <Icon name="rooms" size={20} /> Choose a room on the ROOMS tab before playing anything
+    </button>
+  {/if}
+
+  {#if query.trim()}
+    <!-- SEARCH RESULTS -->
+    {#if searching && sections.length === 0}
+      <div class="empty">Searching…</div>
+    {:else if searchError}
+      <div class="empty">{searchError}</div>
+    {:else if sections.length === 0}
+      <div class="empty"><h3>No matches</h3><p>Nothing in your favorites, playlists or library matches “{query}”.</p></div>
+    {:else}
+      {#each sections as sec (sec.title)}
+        <h4 class="section">{sec.title}</h4>
+        <div class="list">
+          {#each sec.items as item (item.id)}{@render row(item)}{/each}
+        </div>
+      {/each}
+    {/if}
+  {:else}
+    <!-- BROWSE -->
+    {#if stack.length > 1}
+      <div class="nav">
+        <button class="back" onclick={back} aria-label="Back"><Icon name="back" size={22} /></button>
+        <div class="crumbs ellipsis">
+          {#each stack as s, i}
+            {#if i > 0}<span class="sep">/</span>{/if}
+            {#if i < stack.length - 1}
+              <button class="crumb" onclick={() => goto(i)}>{s.title}</button>
+            {:else}
+              <span class="crumb cur">{s.title}</span>
+            {/if}
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    {#if current.item?.play}
+      <div class="hero">
+        <Art src={current.item.art} size={104} radius={12} icon={KIND_ICON[current.item.kind]} />
+        <div class="htxt">
+          <div class="eyebrow">{current.item.kind}</div>
+          <h2>{current.item.title}</h2>
+          {#if current.item.subtitle}<div class="s">{current.item.subtitle}</div>{/if}
+          <button class="hero-play" onclick={() => prompt(current.item!)}>
+            <Icon name="play" size={16} /> Play options…
+          </button>
+        </div>
+      </div>
+    {:else if stack.length > 1}
+      <h2 class="title">{current.title}</h2>
+    {/if}
+
+    {#if current.error}
+      <div class="empty"><h3>Couldn't load this</h3><p>{current.error}</p><button class="pill" onclick={() => load(current)}>Try again</button></div>
+    {:else if current.result}
+      {#if current.result.items.length === 0}
+        <div class="empty">Nothing here yet.</div>
+      {:else}
+        {#if current.result.total > 20}<div class="count">{current.result.total} items</div>{/if}
+        <div class="list">
+          {#each current.result.items as item, i (item.id + ':' + i)}{@render row(item)}{/each}
+        </div>
+        {#if current.result.items.length < current.result.total}
+          <div class="more" use:sentinel>{current.loading ? 'Loading more…' : ''}</div>
+        {/if}
+      {/if}
+    {:else}
+      <div class="empty">{app.ready ? 'Loading…' : 'Waiting for speakers…'}</div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .music {
+    padding: 0 14px 28px;
+  }
+  .searchbar {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    padding: 12px 0 10px;
+    background: linear-gradient(to bottom, rgba(5, 5, 7, 0.97) 75%, transparent);
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 48px;
+    padding: 0 8px 0 14px;
+    border-radius: 14px;
+    border: 1.5px solid var(--border-strong);
+    background: rgba(20, 20, 26, 0.9);
+    color: var(--text-dim);
+  }
+  .field:focus-within {
+    border-color: var(--accent);
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font-size: 16px;
+    color: var(--text);
+  }
+  input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .clear {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+  }
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .back {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-strong);
+  }
+  .crumbs {
+    font-size: 13px;
+    color: var(--text-faint);
+  }
+  .crumb {
+    font-size: 13px;
+    color: var(--text-dim);
+    padding: 6px 2px;
+  }
+  .crumb.cur {
+    color: var(--text);
+    font-weight: 650;
+  }
+  .sep {
+    margin: 0 4px;
+  }
+  .title {
+    overflow-wrap: anywhere;
+    margin: 6px 4px 12px;
+    font-size: 24px;
+    font-weight: 800;
+  }
+  .hero {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    padding: 14px;
+    margin-bottom: 14px;
+    border-radius: var(--radius);
+    background: rgba(18, 18, 24, 0.82);
+    border: 1px solid var(--border);
+  }
+  .htxt {
+    min-width: 0;
+  }
+  .hero h2 {
+    overflow-wrap: anywhere;
+    margin: 2px 0;
+    font-size: 21px;
+    line-height: 1.15;
+  }
+  .hero .s {
+    color: var(--text-dim);
+    font-size: 14px;
+  }
+  .hero-play {
+    margin-top: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 16px;
+    border-radius: 999px;
+    border: 1.5px solid var(--accent);
+    background: var(--accent-soft);
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .count {
+    margin: 0 4px 8px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .section {
+    margin: 18px 4px 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+  .list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 66px;
+    min-width: 0;
+    padding: 7px 8px 7px 7px;
+    border-radius: 12px;
+    background: rgba(18, 18, 24, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    cursor: pointer;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 66px;
+    transition: background 0.12s;
+  }
+  .row:active {
+    background: var(--surface-3);
+  }
+  .folder-ic {
+    width: 52px;
+    height: 52px;
+    flex: none;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: var(--surface-2);
+    color: var(--text-dim);
+  }
+  .txt {
+    flex: 1;
+    min-width: 0;
+  }
+  .t {
+    font-weight: 650;
+    font-size: 16px;
+  }
+  .s {
+    margin-top: 2px;
+    font-size: 13.5px;
+    color: var(--text-dim);
+  }
+  .opts {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-strong);
+    padding-left: 2px;
+  }
+  .opts:active {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .chev {
+    color: var(--text-faint);
+    display: grid;
+  }
+  .more {
+    height: 60px;
+    display: grid;
+    place-items: center;
+    color: var(--text-faint);
+    font-size: 13px;
+  }
+</style>
