@@ -55,9 +55,11 @@
 
 <style>
   .shell {
-    position: relative;
+    /* Pinned to the visible viewport (rather than 100dvh, which some phones report wrongly
+       while an app is starting), so the tab bar can never be pushed off-screen. */
+    position: fixed;
+    inset: 0;
     z-index: 1;
-    height: 100dvh;
     display: flex;
     flex-direction: column;
     max-width: 760px;

@@ -204,6 +204,19 @@ app.get('/api/spotify/logout', (_req, res) => {
   backToApp(res, { spotify: 'unlinked' });
 });
 
+/** Errors reported by the app in the browser (so they appear in `docker logs`). */
+let clientLogs = 0;
+setInterval(() => (clientLogs = 0), 60_000);
+app.post('/api/client-log', express.json({ limit: '16kb', type: () => true }), (req, res) => {
+  if (++clientLogs <= 30) {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const clip = (v: unknown, n: number) => String(v ?? '').replace(/[\r\n]+/g, ' | ').slice(0, n);
+    const stack = b.stack ? `\n      ${clip(b.stack, 1200)}` : '';
+    console.warn(`[app] ${clip(b.message, 300)} | ${clip(b.ua, 120)}${stack}`);
+  }
+  res.status(204).end();
+});
+
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
 // ------------------------------------------------------------------ static PWA
