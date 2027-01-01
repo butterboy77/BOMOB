@@ -4,6 +4,7 @@
   import { api } from '../lib/api';
   import { app, selectedGroup } from '../lib/store.svelte';
   import { dropBack, pushBack } from '../lib/backstack.svelte';
+  import { untrack } from 'svelte';
   import type { BrowseItem, BrowseResult } from '../lib/types';
 
   interface Entry {
@@ -83,6 +84,19 @@
     stack.push({ id: req.id, title: req.title, loading: false, scroll: 0 });
     pushBack(onPhoneBack);
     void load(stack[stack.length - 1]);
+  });
+
+  // Run a requested search (e.g. tapping the artist in the PLAYING info panel).
+  $effect(() => {
+    const req = app.musicSearch;
+    if (!req) return;
+    app.musicSearch = null;
+    untrack(() => {
+      filter = req.filter;
+      query = req.query;
+      onSearchInput();
+      restoreScroll(0);
+    });
   });
 
   function noticeAction(a: { label: string; href: string; confirm?: string }) {

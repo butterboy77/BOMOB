@@ -28,6 +28,8 @@ export const app = $state({
   prompt: null as PlayPrompt | null,
   /** A MUSIC folder to open as soon as the tab is ready (e.g. Spotify after signing in). */
   openMusic: null as { id: string; title: string } | null,
+  /** A search to run on the MUSIC tab (e.g. tapping the artist in the PLAYING info panel). */
+  musicSearch: null as { query: string; filter: 'all' | 'songs' | 'artists' | 'albums' | 'playlists' } | null,
 });
 
 /** A ticking clock for progress bars. */

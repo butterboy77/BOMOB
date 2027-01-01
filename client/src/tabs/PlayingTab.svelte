@@ -5,6 +5,16 @@
   import { isPlaying, skip, sourceLabel, togglePlay } from '../lib/actions';
   import { fmtTime } from '../lib/format';
   import { app, attempt, clock, livePosition, selectedGroup } from '../lib/store.svelte';
+  import { pushBack } from '../lib/backstack.svelte';
+
+  type Search = { query: string; filter: 'songs' | 'artists' | 'albums' };
+  /** Jump to MUSIC with a search ready; the phone's Back button returns here. */
+  function searchFor(s: Search) {
+    panelOpen = false;
+    app.musicSearch = s;
+    app.tab = 'music';
+    pushBack(() => (app.tab = 'playing'));
+  }
 
   const g = $derived(selectedGroup());
   const t = $derived(g?.track ?? null);
@@ -55,12 +65,18 @@
   }
 
   const details = $derived.by(() => {
-    if (!t || !g) return [] as [string, string][];
-    const rows: [string, string | undefined][] = [
-      ['Title', t.title],
-      ['Artist', t.artist],
-      ['Album', t.album],
-      ['Album artist', t.albumArtist && t.albumArtist !== t.artist ? t.albumArtist : undefined],
+    if (!t || !g) return [] as [string, string, Search?][];
+    const radio = g.source === 'stream' || g.source === 'tv' || g.source === 'linein';
+    const withArtist = (x: string) => (t.artist ? `${x} ${t.artist}` : x);
+    const rows: [string, string | undefined, Search?][] = [
+      ['Title', t.title, radio ? undefined : { query: withArtist(t.title), filter: 'songs' }],
+      ['Artist', t.artist, t.artist ? { query: t.artist, filter: 'artists' } : undefined],
+      ['Album', t.album, t.album ? { query: withArtist(t.album), filter: 'albums' } : undefined],
+      [
+        'Album artist',
+        t.albumArtist && t.albumArtist !== t.artist ? t.albumArtist : undefined,
+        t.albumArtist ? { query: t.albumArtist, filter: 'artists' } : undefined,
+      ],
       ['Released', t.year],
       ['Genre', t.genre],
       ['Track', t.trackNumber ? String(t.trackNumber) : undefined],
@@ -69,7 +85,7 @@
       ['Source', t.service ?? (sourceLabel(g) || undefined)],
       ['Queue', g.source === 'queue' && g.queueLength ? `Track ${g.trackNumber} of ${g.queueLength}` : undefined],
     ];
-    return rows.filter((r): r is [string, string] => !!r[1]);
+    return rows.filter((r): r is [string, string, Search?] => !!r[1]);
   });
 </script>
 
@@ -101,8 +117,19 @@
             <span>Close panel</span>
           </button>
           <dl>
-            {#each details as [k, v] (k)}
-              <div class="d"><dt>{k}</dt><dd>{v}</dd></div>
+            {#each details as [k, v, search] (k)}
+              <div class="d">
+                <dt>{k}</dt>
+                <dd>
+                  {#if search}
+                    <button class="find" onclick={() => searchFor(search)} aria-label="Search for {v}">
+                      <span>{v}</span><Icon name="search" size={14} stroke={2.4} />
+                    </button>
+                  {:else}
+                    {v}
+                  {/if}
+                </dd>
+              </div>
             {/each}
           </dl>
           {#if details.length <= 3}
@@ -315,9 +342,35 @@
   }
   dd {
     margin: 0;
+    flex: 1;
+    min-width: 0;
     text-align: right;
     font-size: 14px;
     font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .find {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    max-width: 100%;
+    gap: 6px;
+    text-align: right;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    font-weight: 600;
+    color: #fff;
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 45, 85, 0.7);
+    text-underline-offset: 3px;
+    padding: 2px 0;
+  }
+  .find span {
+    min-width: 0;
+  }
+  .find :global(svg) {
+    flex: none;
+    color: var(--accent);
   }
   .note {
     font-size: 12px;
