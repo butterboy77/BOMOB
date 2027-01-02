@@ -16,6 +16,7 @@ import {
   SonosSpotifyAccount,
   spotifyBrowse,
   spotifyConfigured,
+  spotifyAccounts,
   spotifyLinked,
   spotifySearch,
   spotifyUser,
@@ -1331,6 +1332,7 @@ export class SonosSystem extends EventEmitter {
       configured: spotifyConfigured(),
       linked: spotifyLinked(),
       user: spotifyUser()?.name,
+      accounts: spotifyAccounts().map((a) => a.name),
       sonosAccount: this.ready ? await this.spotifyAccount(true).catch((e) => ({ error: (e as Error).message })) : null,
       seenOnSonosItems: this.ready ? await this.spotifySightings().catch(() => []) : [],
     };

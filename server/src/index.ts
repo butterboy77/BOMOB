@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SonosSystem, PlayAction, PlayRef, Repeat, UserError } from './sonos.js';
 import { loadSettings } from './store.js';
-import { spotifyHandleCallback, spotifyLoginUrl, spotifyUnlink } from './spotify.js';
+import { spotifyContext, spotifyHandleCallback, spotifyLoginUrl, spotifyUnlink } from './spotify.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,6 +20,8 @@ app.disable('x-powered-by');
 // Behind a reverse proxy (e.g. Nginx Proxy Manager) so we can see the public https:// address.
 app.set('trust proxy', true);
 app.use(express.json({ limit: '1mb' }));
+// Each phone can browse Spotify as a different connected account.
+app.use((req, _res, next) => spotifyContext.run(req.get('x-spotify-user') || undefined, next));
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -242,17 +244,18 @@ app.get('/api/spotify/callback', async (req, res) => {
     return;
   }
   try {
-    await spotifyHandleCallback(code, state);
-    backToApp(res, { spotify: 'linked' });
+    const user = await spotifyHandleCallback(code, state);
+    backToApp(res, { spotify: 'linked', user });
   } catch (err) {
     console.warn('[spotify]', (err as Error).message);
     backToApp(res, { spotify: 'error', message: (err as Error).message });
   }
 });
 
-app.get('/api/spotify/logout', (_req, res) => {
-  spotifyUnlink();
-  backToApp(res, { spotify: 'unlinked' });
+app.get('/api/spotify/logout', (req, res) => {
+  const user = typeof req.query.user === 'string' && req.query.user ? req.query.user : undefined;
+  spotifyUnlink(user);
+  backToApp(res, { spotify: 'unlinked', user: user ?? '' });
 });
 
 /** Errors reported by the app in the browser (so they appear in `docker logs`). */

@@ -49,7 +49,7 @@
         <div class="title">{p.title}</div>
         {#if p.subtitle}<div class="sub ellipsis">{p.subtitle}</div>{/if}
         <div class="target">
-          {#if g}on <strong>{g.name}</strong>{:else}<span class="warn">Choose a room on the ROOMS tab first</span>{/if}
+          {#if g}on <strong>{g.name}</strong>{:else}<span class="warn">{app.wide ? 'Tap a room on the left first' : 'Choose a room on the ROOMS tab first'}</span>{/if}
         </div>
       </div>
     </div>

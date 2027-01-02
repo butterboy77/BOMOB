@@ -5,6 +5,7 @@
  * Playback does NOT go through Spotify Connect: we turn Spotify items into Sonos URIs so the
  * speakers play them with the Spotify account already linked in the Sonos app.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -46,6 +47,7 @@ interface TokenState {
 
 /** Permissions BOMOB asks for that the saved sign-in doesn't have (e.g. after an update added one). */
 export function spotifyMissingScopes(): string[] {
+  const tokens = cur();
   if (!tokens?.scopes) return [];
   const granted = new Set(tokens.scopes.split(/\s+/));
   return SCOPES.split(' ').filter((x) => !granted.has(x));
@@ -53,27 +55,37 @@ export function spotifyMissingScopes(): string[] {
 
 // ------------------------------------------------------------------ token storage
 
-let tokens: TokenState | null = null;
+/**
+ * Several people can connect their own Spotify account. Each phone says which one it browses
+ * with (the X-Spotify-User header, set via `spotifyContext`); otherwise the first account is used.
+ */
+let accounts: TokenState[] = [];
 try {
-  tokens = JSON.parse(readFileSync(TOKEN_FILE, 'utf8'));
+  const raw = JSON.parse(readFileSync(TOKEN_FILE, 'utf8'));
+  // Older versions stored a single sign-in object.
+  accounts = Array.isArray(raw?.accounts) ? raw.accounts : raw?.refreshToken ? [raw] : [];
 } catch {
-  tokens = null;
+  accounts = [];
+}
+accounts = accounts.filter((a) => a?.refreshToken);
+
+/** Which Spotify user the current request browses as (from the X-Spotify-User header). */
+export const spotifyContext = new AsyncLocalStorage<string | undefined>();
+
+function cur(): TokenState | undefined {
+  const want = spotifyContext.getStore();
+  return (want && accounts.find((a) => a.user?.id === want)) || accounts[0];
 }
 
 function saveTokens(): void {
   try {
     mkdirSync(DATA_DIR, { recursive: true });
-    if (!tokens) {
-      writeFileSync(TOKEN_FILE, '{}');
-      return;
-    }
-    writeFileSync(`${TOKEN_FILE}.tmp`, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+    writeFileSync(`${TOKEN_FILE}.tmp`, JSON.stringify({ accounts }, null, 2), { mode: 0o600 });
     renameSync(`${TOKEN_FILE}.tmp`, TOKEN_FILE);
   } catch (err) {
     console.error('[spotify] could not save token:', (err as Error).message);
   }
 }
-if (tokens && !tokens.refreshToken) tokens = null;
 
 // ------------------------------------------------------------------ auth
 
@@ -81,8 +93,9 @@ const pending = new Map<string, { verifier: string; redirectUri: string; at: num
 const b64url = (buf: Buffer) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 export const spotifyConfigured = () => !!CLIENT_ID;
-export const spotifyLinked = () => !!CLIENT_ID && !!tokens?.refreshToken;
-export const spotifyUser = () => tokens?.user;
+export const spotifyLinked = () => !!CLIENT_ID && accounts.length > 0;
+export const spotifyUser = () => cur()?.user;
+export const spotifyAccounts = () => accounts.map((a) => ({ id: a.user?.id ?? '', name: a.user?.name ?? 'Spotify account' }));
 
 export function spotifyLoginUrl(redirectUri: string): string {
   if (!CLIENT_ID) throw new UserError('Spotify is not set up: add SPOTIFY_CLIENT_ID to the container’s environment.');
@@ -99,6 +112,9 @@ export function spotifyLoginUrl(redirectUri: string): string {
     code_challenge: challenge,
     scope: SCOPES,
     state,
+    // Always show Spotify's page (with its "Not you?" link) so a second person can sign in
+    // instead of the browser silently reusing whoever signed in last.
+    show_dialog: 'true',
   });
   return `${ACCOUNTS_URL}/authorize?${q}`;
 }
@@ -115,25 +131,35 @@ async function tokenRequest(body: Record<string, string>): Promise<{ access_toke
   return json as unknown as { access_token: string; refresh_token?: string; expires_in: number; scope?: string };
 }
 
-export async function spotifyHandleCallback(code: string, state: string): Promise<void> {
+/** Finish sign-in; adds the account (or refreshes it if already connected) and returns its Spotify user id. */
+export async function spotifyHandleCallback(code: string, state: string): Promise<string> {
   const p = pending.get(state);
   pending.delete(state);
   if (!p) throw new UserError('That Spotify sign-in link has expired. Please try again.');
   const t = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: p.redirectUri, code_verifier: p.verifier });
   if (!t.refresh_token) throw new Error('Spotify did not return a refresh token');
-  tokens = { refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000, scopes: t.scope };
-  const me = await api<{ id: string; display_name?: string; country?: string }>('/me');
-  tokens.user = { id: me.id, name: me.display_name || me.id, country: me.country };
+  const fresh: TokenState = { refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000, scopes: t.scope };
+  const res = await fetch(`${API_URL}/me`, { headers: { Authorization: `Bearer ${t.access_token}` }, signal: AbortSignal.timeout(12_000) });
+  if (!res.ok) throw new Error(`Spotify didn’t return the account details (${res.status})`);
+  const me = (await res.json()) as { id: string; display_name?: string; country?: string };
+  fresh.user = { id: me.id, name: me.display_name || me.id, country: me.country };
+  const i = accounts.findIndex((a) => a.user?.id === me.id);
+  if (i >= 0) accounts[i] = fresh;
+  else accounts.push(fresh);
   saveTokens();
-  console.log(`[spotify] linked account ${tokens.user.name}`);
+  console.log(`[spotify] linked account ${fresh.user.name} (${accounts.length} connected)`);
+  return me.id;
 }
 
-export function spotifyUnlink(): void {
-  tokens = null;
+/** Remove one connected account (by Spotify user id), or the current one. */
+export function spotifyUnlink(userId?: string): void {
+  const target = userId ? accounts.find((a) => a.user?.id === userId) : cur();
+  accounts = accounts.filter((a) => a !== target);
   saveTokens();
 }
 
 async function accessToken(): Promise<string> {
+  const tokens = cur();
   if (!tokens) throw new UserError('Spotify isn’t connected yet.');
   if (tokens.accessToken && (tokens.expiresAt ?? 0) - 60_000 > Date.now()) return tokens.accessToken;
   try {
@@ -146,7 +172,7 @@ async function accessToken(): Promise<string> {
     return t.access_token;
   } catch (err) {
     if (/invalid_grant|revoked/i.test((err as Error).message)) {
-      spotifyUnlink();
+      spotifyUnlink(tokens.user?.id);
       throw new UserError('Spotify access was revoked or expired. Please connect Spotify again.');
     }
     throw err;
@@ -175,6 +201,7 @@ async function api<T>(path: string, params: Record<string, string | number> = {}
     headers: { Authorization: `Bearer ${await accessToken()}` },
     signal: AbortSignal.timeout(12_000),
   });
+  const tokens = cur();
   if (res.status === 401 && retry && tokens) {
     tokens.accessToken = undefined;
     return api<T>(path, params, false);
@@ -373,7 +400,9 @@ async function cached<T>(key: string, ms: number, fn: () => Promise<T>): Promise
 
 const folder = (id: string, title: string, subtitle?: string): BrowseItem => ({ id, title, subtitle, kind: 'folder', browsable: true });
 
-type Notice = { text: string; action?: { label: string; href: string; confirm?: string } };
+/** A button: either opens `href`, or switches this phone to the Spotify account `select`. */
+type NoticeAction = { label: string; href?: string; confirm?: string; select?: string };
+type Notice = { text: string; action?: NoticeAction; actions?: NoticeAction[] };
 export interface SpotifyBrowseResult extends BrowseResult {
   /** Prominent card above the list. */
   notice?: Notice;
@@ -399,6 +428,7 @@ export async function spotifyBrowse(
         },
       };
     }
+    const tokens = cur();
     if (!tokens) {
       return {
         ...result('Spotify', [], 0),
@@ -427,8 +457,18 @@ export async function spotifyBrowse(
           }
         : {}),
       footer: {
-        text: `Connected as ${tokens.user?.name ?? 'your Spotify account'}`,
-        action: { label: 'Disconnect', href: '/api/spotify/logout', confirm: 'Disconnect Spotify from BOMOB?' },
+        text: `${accounts.length > 1 ? 'Browsing as' : 'Connected as'} ${tokens.user?.name ?? 'your Spotify account'}`,
+        actions: [
+          ...accounts
+            .filter((a) => a !== tokens && a.user?.id)
+            .map((a) => ({ label: `Switch to ${a.user!.name}`, select: a.user!.id })),
+          { label: 'Add another account', href: '/api/spotify/login' },
+          {
+            label: 'Disconnect',
+            href: `/api/spotify/logout?user=${encodeURIComponent(tokens.user?.id ?? '')}`,
+            confirm: `Disconnect ${tokens.user?.name ?? 'this Spotify account'} from BOMOB?`,
+          },
+        ],
       },
     };
   }
@@ -450,7 +490,7 @@ export async function spotifyBrowse(
   }
   if (id === 'sp:artists') {
     // Followed artists are cursor-paged; fetch them all once and slice.
-    const all = await cached('followed', 60_000, async () => {
+    const all = await cached(`followed:${cur()?.user?.id}`, 60_000, async () => {
       const out: SArtist[] = [];
       let after: string | undefined;
       do {

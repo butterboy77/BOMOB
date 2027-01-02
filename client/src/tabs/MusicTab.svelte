@@ -1,11 +1,11 @@
 <script lang="ts">
   import Art from '../components/Art.svelte';
   import Icon from '../components/Icon.svelte';
-  import { api } from '../lib/api';
+  import { api, spotifyUser } from '../lib/api';
   import { app, selectedGroup } from '../lib/store.svelte';
   import { dropBack, pushBack } from '../lib/backstack.svelte';
   import { untrack } from 'svelte';
-  import type { BrowseItem, BrowseResult } from '../lib/types';
+  import type { BrowseItem, BrowseResult, NoticeAction } from '../lib/types';
 
   interface Entry {
     id: string;
@@ -99,9 +99,18 @@
     });
   });
 
-  function noticeAction(a: { label: string; href: string; confirm?: string }) {
+  function noticeAction(a: NoticeAction) {
     if (a.confirm && !confirm(a.confirm)) return;
-    location.href = a.href;
+    if (a.select) return switchSpotify(a.select);
+    if (a.href) location.href = a.href;
+  }
+
+  /** Browse Spotify as another connected account on this phone. */
+  function switchSpotify(id: string) {
+    spotifyUser.set(id);
+    for (const e of [...stack, ...searchStack]) if (e.id.startsWith('sp:')) e.result = undefined;
+    void load(current);
+    if (inSearch) onSearchInput();
   }
 
   function scroller(): HTMLElement | null {
@@ -282,8 +291,8 @@
   </div>
 
   {#if !g}
-    <button class="notice" onclick={() => (app.tab = 'rooms')}>
-      <Icon name="rooms" size={20} /> Choose a room on the ROOMS tab before playing anything
+    <button class="notice" onclick={() => { if (!app.wide) app.tab = 'rooms'; }}>
+      <Icon name="rooms" size={20} /> {app.wide ? 'Tap a room on the left' : 'Choose a room on the ROOMS tab'} before playing anything
     </button>
   {/if}
 
@@ -369,11 +378,10 @@
       {#if current.result.footer}
         <div class="footer">
           <span>{current.result.footer.text}</span>
-          {#if current.result.footer.action}
-            {@const fa = current.result.footer.action}
+          {#each [...(current.result.footer.action ? [current.result.footer.action] : []), ...(current.result.footer.actions ?? [])] as fa (fa.label)}
             <span aria-hidden="true">·</span>
             <button class="footer-link" onclick={() => noticeAction(fa)}>{fa.label}</button>
-          {/if}
+          {/each}
         </div>
       {/if}
     {:else}

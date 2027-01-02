@@ -112,8 +112,12 @@
     <div class="empty">
       <Icon name="queue" size={40} stroke={1.5} />
       <h3>No room selected</h3>
-      <p>Choose a room on the ROOMS tab to see its queue.</p>
-      <button class="pill" onclick={() => (app.tab = 'rooms')}>Go to Rooms</button>
+      {#if app.wide}
+        <p>Tap a room on the left to see its queue.</p>
+      {:else}
+        <p>Choose a room on the ROOMS tab to see its queue.</p>
+        <button class="pill" onclick={() => (app.tab = 'rooms')}>Go to Rooms</button>
+      {/if}
     </div>
   {:else}
     <div class="toolbar">

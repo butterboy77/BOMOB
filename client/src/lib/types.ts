@@ -78,9 +78,17 @@ export interface BrowseResult {
   total: number;
   start: number;
   /** An explanatory card shown above the list, optionally with a button (e.g. "Connect Spotify"). */
-  notice?: { text: string; action?: { label: string; href: string; confirm?: string } };
+  notice?: { text: string; action?: NoticeAction; actions?: NoticeAction[] };
   /** A small line below the list (e.g. "Connected as … · Disconnect"). */
-  footer?: { text: string; action?: { label: string; href: string; confirm?: string } };
+  footer?: { text: string; action?: NoticeAction; actions?: NoticeAction[] };
+}
+
+/** A button that opens `href`, or switches this phone to the Spotify account `select`. */
+export interface NoticeAction {
+  label: string;
+  href?: string;
+  confirm?: string;
+  select?: string;
 }
 
 export interface QueueItem {

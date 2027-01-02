@@ -13,6 +13,7 @@
   import PlayingTab from './tabs/PlayingTab.svelte';
   import { isPlaying } from './lib/actions';
   import { app, connect, selectedGroup, toast } from './lib/store.svelte';
+  import { spotifyUser } from './lib/api';
 
   onMount(() => {
     connect();
@@ -22,11 +23,15 @@
     if (sp) {
       history.replaceState(null, '', location.pathname);
       app.tab = 'music';
+      const user = q.get('user') ?? '';
       if (sp === 'linked') {
+        if (user) spotifyUser.set(user); // this phone now browses as whoever just signed in
         toast('Spotify connected');
         app.openMusic = { id: 'sp:root', title: 'Spotify' };
       } else if (sp === 'unlinked') {
+        if (!user || user === spotifyUser.get()) spotifyUser.set('');
         toast('Spotify disconnected');
+        app.openMusic = { id: 'sp:root', title: 'Spotify' };
       } else {
         toast(q.get('message') || 'Spotify sign-in failed', 'error');
       }

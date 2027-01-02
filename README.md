@@ -47,7 +47,7 @@ You open it on your phone, add it to your home screen, and it works like an app.
 - ROOMS stays on screen as a column on the left; the tab bar shows MUSIC / QUEUE / PLAYING.
 - On PLAYING, the queue button shows or hides the queue as a right-hand column (remembered per device);
   with the queue hidden, the artwork and controls sit side by side.
-- In portrait, tablets use the phone layout.
+- Kicks in from about 800 × 480 screen points, so most 8"–10" tablets qualify; the queue column needs about 1100 points of width. In portrait, tablets use the phone layout.
 
 **Volume pop-up** (from ROOMS or PLAYING)
 - A group slider plus a slider for each room. A single room shows only its own slider.
@@ -109,6 +109,15 @@ Spotify account that is already added in the Sonos app. There's no separate Spot
    `.env` is ignored by git, so it survives updates.
 5. Open BOMOB **through its HTTPS address**, go to **MUSIC → Spotify → Connect Spotify**, and approve.
    Every device in the house then shares that connection.
+
+**More than one Spotify account.** Family or friends can connect their own Spotify account to browse *their* playlists, albums and liked songs:
+
+1. Add their Spotify email under **User Management** in your Spotify developer app (development-mode apps only allow listed users, and Spotify limits how many).
+2. On their phone, open **MUSIC → Spotify** and tap **Add another account** at the bottom. They sign in on Spotify's page (use *Not you?* if it shows someone else).
+3. Each phone remembers which account it browses with; **Switch to …** at the bottom of the Spotify page changes it. Nothing on the other phones changes.
+
+The speakers still play through the Spotify account linked in the Sonos app. Songs, albums, artists and public playlists
+work from any account. Someone else's *private* playlists may not play, because the Sonos-linked account can't see them.
 
 **Spotify troubleshooting**
 

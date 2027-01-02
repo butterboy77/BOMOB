@@ -94,8 +94,12 @@
     <div class="empty">
       <Icon name="playing" size={40} stroke={1.5} />
       <h3>No room selected</h3>
-      <p>Choose a room on the ROOMS tab.</p>
-      <button class="pill" onclick={() => (app.tab = 'rooms')}>Go to Rooms</button>
+      {#if app.wide}
+        <p>Tap a room on the left.</p>
+      {:else}
+        <p>Choose a room on the ROOMS tab.</p>
+        <button class="pill" onclick={() => (app.tab = 'rooms')}>Go to Rooms</button>
+      {/if}
     </div>
   {:else}
     {#if t?.art}
@@ -526,7 +530,8 @@
   }
 
   /* Plenty of width (tablet landscape): artwork on the left, everything else beside it. */
-  @container (min-width: 700px) {
+  /* Side by side when wide, or when short and landscape-ish (smaller tablets held sideways). */
+  @container (min-width: 700px) or ((min-width: 420px) and (max-height: 520px)) {
     .stage {
       max-width: 1100px;
       height: 100%;
@@ -607,5 +612,17 @@
     font-size: 13.5px;
     font-weight: 400;
     color: var(--text-dim);
+  }
+  @container (min-width: 420px) and (max-width: 699.98px) and (max-height: 520px) {
+    .stage {
+      grid-template-columns: auto minmax(210px, 1fr);
+      column-gap: 20px;
+    }
+    .artwrap {
+      width: min(calc(42cqw - 20px), calc(100cqh - 24px));
+    }
+    .controls {
+      margin-top: 8px;
+    }
   }
 </style>

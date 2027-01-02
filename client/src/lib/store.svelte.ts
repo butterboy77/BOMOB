@@ -45,8 +45,8 @@ export function setQueuePane(on: boolean): void {
 
 // Layout: a tablet-sized screen in landscape (the min-height keeps big phones held sideways out).
 if (typeof window !== 'undefined' && window.matchMedia) {
-  const wideQ = window.matchMedia('(orientation: landscape) and (min-width: 900px) and (min-height: 600px)');
-  const roomyQ = window.matchMedia('(orientation: landscape) and (min-width: 1100px) and (min-height: 600px)');
+  const wideQ = window.matchMedia('(orientation: landscape) and (min-width: 800px) and (min-height: 480px)');
+  const roomyQ = window.matchMedia('(orientation: landscape) and (min-width: 1100px) and (min-height: 480px)');
   const update = () => {
     app.wide = wideQ.matches;
     app.roomy = roomyQ.matches;

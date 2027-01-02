@@ -1,9 +1,33 @@
 import type { BrowseItem, BrowseResult, PlayAction, PlayRef, QueueItem, Repeat } from './types';
 
+/** The Spotify account this phone browses with (several people can connect their own). */
+const SPOTIFY_USER_KEY = 'bomob.spotifyUser';
+export const spotifyUser = {
+  get: (): string => {
+    try {
+      return localStorage.getItem(SPOTIFY_USER_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  },
+  set: (id: string) => {
+    try {
+      if (id) localStorage.setItem(SPOTIFY_USER_KEY, id);
+      else localStorage.removeItem(SPOTIFY_USER_KEY);
+    } catch {
+      /* private mode */
+    }
+  },
+};
+
 async function request<T>(path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const su = spotifyUser.get();
+  if (su) headers['X-Spotify-User'] = su;
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) {
