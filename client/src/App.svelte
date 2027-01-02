@@ -78,11 +78,6 @@
     z-index: 1;
     display: flex;
     flex-direction: column;
-    max-width: 760px;
-    margin: 0 auto;
-  }
-  .shell.wide {
-    max-width: none;
   }
   .body {
     flex: 1;
